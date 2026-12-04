@@ -7,6 +7,10 @@
 <p align="center">A Windows MIDI player for Roblox pianos.</p>
 
 <p align="center">
+  <a href="https://github.com/Ayzmi/AztroMidi/actions/workflows/ci.yml"><img src="https://github.com/Ayzmi/AztroMidi/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/Ayzmi/AztroMidi/releases">Downloads</a>
   · <a href="#quick-start">Quick start</a>
   · <a href="#build-from-source">Build from source</a>

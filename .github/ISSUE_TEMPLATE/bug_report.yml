@@ -24,7 +24,7 @@ body:
     id: version
     attributes:
       label: AztroMidi version
-      description: Shown next to the logo, e.g. v1.3
+      description: Shown next to the logo, e.g. v1.5
     validations:
       required: true
   - type: input
