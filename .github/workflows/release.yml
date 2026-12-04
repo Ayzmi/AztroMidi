@@ -76,7 +76,7 @@ jobs:
           $notes += "You can verify each download with SHA256SUMS.txt."
           $notes | Set-Content release-notes.md -Encoding utf8
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           name: AztroMidi ${{ steps.version.outputs.version }}
           body_path: release-notes.md
