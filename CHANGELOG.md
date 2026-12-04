@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- Longest key press control in Audio settings, limited to 120-4000 ms.
+
+### Fixed
+- Keep the song list and selection stable when an import or refresh re-sorts the library.
+- Keep sustain held when overlapping pedal events release out of order, and restore the merged
+  pedal state after pause, seek or losing Roblox focus.
+- Recover from partial `SendInput` writes by lifting only the keys from the affected batch.
+- Re-arm the delayed schedule rebuild so setting changes apply without waiting for another repaint.
+
 ## [1.5.0] - 2026-11-26
 
 ### Added

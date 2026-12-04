@@ -84,7 +84,7 @@ You’ll need Windows 10 or 11 x64, [Rust stable with the MSVC toolchain](https:
 
 ```powershell
 cargo run --locked
-cargo test --locked
+cargo test --locked --release
 .\build.ps1
 ```
 
