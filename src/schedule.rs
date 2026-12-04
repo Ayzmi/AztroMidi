@@ -113,19 +113,21 @@ pub fn build(
     }
 
     if voice || settings.sustain == Sustain::FollowPedal {
-        // Down and up events share an id so playback can pair them. Tracks may
-        // hold a pedal at the same time, so match each up with its own down.
-        let mut pedal_holds: HashMap<usize, Vec<usize>> = HashMap::new();
+        // Down and up events share an id so playback can pair them. Tracks and
+        // channels may hold a pedal at the same time, so match each up with its
+        // own down.
+        let mut pedal_holds: HashMap<(usize, u8), Vec<usize>> = HashMap::new();
         for pedal in &midi.pedal {
             if tracks.get(pedal.track) == Some(&true) {
                 let mark = breathing.partition_point(|&(time, _)| time <= pedal.time) - 1;
+                let key = (pedal.track, pedal.channel);
                 let id = if pedal.down {
                     let id = events.len();
-                    pedal_holds.entry(pedal.track).or_default().push(id);
+                    pedal_holds.entry(key).or_default().push(id);
                     id
                 } else {
                     pedal_holds
-                        .get_mut(&pedal.track)
+                        .get_mut(&key)
                         .and_then(Vec::pop)
                         .unwrap_or(events.len())
                 };
@@ -209,11 +211,13 @@ mod tests {
             pedal: vec![
                 Pedal {
                     track: 0,
+                    channel: 0,
                     time: 1.0,
                     down: true,
                 },
                 Pedal {
                     track: 0,
+                    channel: 0,
                     time: 7.0,
                     down: false,
                 },
@@ -245,21 +249,25 @@ mod tests {
             pedal: vec![
                 Pedal {
                     track: 0,
+                    channel: 0,
                     time: 0.0,
                     down: true,
                 },
                 Pedal {
-                    track: 1,
+                    track: 0,
+                    channel: 1,
                     time: 1.0,
                     down: true,
                 },
                 Pedal {
                     track: 0,
+                    channel: 0,
                     time: 2.0,
                     down: false,
                 },
                 Pedal {
-                    track: 1,
+                    track: 0,
+                    channel: 1,
                     time: 3.0,
                     down: false,
                 },
@@ -274,7 +282,7 @@ mod tests {
         };
         settings.humanize.enabled = false;
         let mut human = Humanizer::new(settings.humanize.clone(), 7);
-        let events = build(&midi, &[true, true], 0, &settings, &mut human);
+        let events = build(&midi, &[true], 0, &settings, &mut human);
         assert_eq!(events.len(), 4);
         assert_eq!(events[0].action, Action::PedalDown);
         assert_eq!(events[0].id, events[2].id);

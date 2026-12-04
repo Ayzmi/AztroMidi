@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Keep the song list and selection stable when an import or refresh re-sorts the library.
 - Keep sustain held when overlapping pedal events release out of order, and restore the merged
   pedal state after pause, seek or losing Roblox focus.
+- Keep sustain pedals from different MIDI channels on the same track independent.
 - Recover from partial `SendInput` writes by lifting only the keys from the affected batch.
 - Re-arm the delayed schedule rebuild so setting changes apply without waiting for another repaint.
 

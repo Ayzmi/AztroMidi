@@ -16,6 +16,7 @@ pub struct Note {
 #[derive(Clone, Copy, Debug)]
 pub struct Pedal {
     pub track: usize,
+    pub channel: u8,
     pub time: f64,
     pub down: bool,
 }
@@ -174,7 +175,10 @@ struct Raw {
 
 enum RawKind {
     Tempo(u32),
-    Pedal(bool),
+    Pedal {
+        channel: u8,
+        down: bool,
+    },
     Note {
         channel: u8,
         pitch: u8,
@@ -246,7 +250,10 @@ fn parse_track(mut input: Reader<'_>, track: usize, events: &mut Vec<Raw>) -> io
                             velocity,
                         }
                     }
-                    0xb0 if data[0] == 64 => RawKind::Pedal(data[1] >= 64),
+                    0xb0 if data[0] == 64 => RawKind::Pedal {
+                        channel,
+                        down: data[1] >= 64,
+                    },
                     0xc0 => {
                         info.channels |= 1 << channel;
                         if info.instrument.is_empty() && channel != 9 {
@@ -288,8 +295,9 @@ fn assemble(mut tracks: Vec<Track>, events: Vec<Raw>, timebase: Timebase) -> Mid
                 }
                 first_tempo = false;
             }
-            RawKind::Pedal(down) => pedal.push(Pedal {
+            RawKind::Pedal { channel, down } => pedal.push(Pedal {
                 track: event.track,
+                channel,
                 time,
                 down,
             }),
@@ -404,6 +412,8 @@ mod tests {
         assert_eq!(midi.duration, 1.5);
         assert_eq!(midi.notes[0].end, 1.5);
         assert!(midi.pedal[0].down);
+        assert_eq!(midi.pedal[0].track, 1);
+        assert_eq!(midi.pedal[0].channel, 0);
     }
 
     #[test]
