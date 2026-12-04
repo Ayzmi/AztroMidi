@@ -1085,85 +1085,6 @@ fn audio_devices(
     });
 }
 
-#[cfg(test)]
-mod settings_tests {
-    use super::*;
-    use crate::voice::{Devices, Endpoint};
-
-    #[test]
-    fn voice_settings_fit_with_long_device_names_and_live_input() {
-        let ctx = egui::Context::default();
-        setup(&ctx);
-        let mut settings = Settings {
-            output: Output::Voice,
-            ..Settings::default()
-        };
-        settings.voice.microphone = "mic".into();
-        settings.voice.monitor = "headphones".into();
-        let mut tab = SettingsTab::Audio;
-        let mut devices = Some(Ok(Devices {
-            destinations: vec![
-                Endpoint {
-                    id: "cable".into(),
-                    name: "CABLE Input (VB-Audio Virtual Cable)".into(),
-                },
-                Endpoint {
-                    id: "headphones".into(),
-                    name: "Headphones (Realtek(R) Audio Digital Playback Device)".into(),
-                },
-            ],
-            microphones: vec![Endpoint {
-                id: "mic".into(),
-                name: "Microphone (6- Rexus Xora-II Microphone USB Audio Device)".into(),
-            }],
-        }));
-        let snapshot = Snapshot {
-            mic_live: true,
-            mic_peak: 0.17,
-            ..Snapshot::default()
-        };
-        let width = 820;
-        let height = 640;
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(width as f32, height as f32),
-            )),
-            ..Default::default()
-        };
-        let mut bounds = [0.0; 4];
-        let _ = ctx.run(input, |ctx| {
-            egui::SidePanel::left("navigation")
-                .exact_width(142.0)
-                .frame(panel(NAVIGATION, 12))
-                .show(ctx, |ui| {
-                    ui.label(RichText::new(APP).size(22.0).strong());
-                    ui.add_space(7.0);
-                    for page in [Page::Player, Page::Humanize, Page::Settings] {
-                        let button =
-                            egui::Button::new(page.title()).selected(page == Page::Settings);
-                        let _ = ui.add_sized([ui.available_width(), 36.0], button);
-                    }
-                });
-            egui::CentralPanel::default()
-                .frame(panel(BASE, 18))
-                .show(ctx, |ui| {
-                    bounds[0] = ui.max_rect().right();
-                    settings_header(ui, &mut tab);
-                    bounds[1] = ui.min_rect().right();
-                    audio_devices(ui, &mut settings, &mut devices);
-                    bounds[2] = ui.min_rect().right();
-                    voice_mixer(ui, &mut settings.voice, snapshot);
-                    bounds[3] = ui.min_rect().right();
-                });
-        });
-        assert!(
-            bounds[3] <= bounds[0] + 0.5,
-            "settings exceed their column: {bounds:?}"
-        );
-    }
-}
-
 fn voice_devices(
     ui: &mut Ui,
     settings: &mut crate::settings::Voice,
@@ -1463,5 +1384,84 @@ fn piano(ui: &mut Ui, layout: Layout, held: &[bool; 128]) {
                 if held[pitch as usize] { BASE } else { TEXT },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    use crate::voice::{Devices, Endpoint};
+
+    #[test]
+    fn voice_settings_fit_with_long_device_names_and_live_input() {
+        let ctx = egui::Context::default();
+        setup(&ctx);
+        let mut settings = Settings {
+            output: Output::Voice,
+            ..Settings::default()
+        };
+        settings.voice.microphone = "mic".into();
+        settings.voice.monitor = "headphones".into();
+        let mut tab = SettingsTab::Audio;
+        let mut devices = Some(Ok(Devices {
+            destinations: vec![
+                Endpoint {
+                    id: "cable".into(),
+                    name: "CABLE Input (VB-Audio Virtual Cable)".into(),
+                },
+                Endpoint {
+                    id: "headphones".into(),
+                    name: "Headphones (Realtek(R) Audio Digital Playback Device)".into(),
+                },
+            ],
+            microphones: vec![Endpoint {
+                id: "mic".into(),
+                name: "Microphone (6- Rexus Xora-II Microphone USB Audio Device)".into(),
+            }],
+        }));
+        let snapshot = Snapshot {
+            mic_live: true,
+            mic_peak: 0.17,
+            ..Snapshot::default()
+        };
+        let width = 820;
+        let height = 640;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width as f32, height as f32),
+            )),
+            ..Default::default()
+        };
+        let mut bounds = [0.0; 4];
+        let _ = ctx.run(input, |ctx| {
+            egui::SidePanel::left("navigation")
+                .exact_width(142.0)
+                .frame(panel(NAVIGATION, 12))
+                .show(ctx, |ui| {
+                    ui.label(RichText::new(APP).size(22.0).strong());
+                    ui.add_space(7.0);
+                    for page in [Page::Player, Page::Humanize, Page::Settings] {
+                        let button =
+                            egui::Button::new(page.title()).selected(page == Page::Settings);
+                        let _ = ui.add_sized([ui.available_width(), 36.0], button);
+                    }
+                });
+            egui::CentralPanel::default()
+                .frame(panel(BASE, 18))
+                .show(ctx, |ui| {
+                    bounds[0] = ui.max_rect().right();
+                    settings_header(ui, &mut tab);
+                    bounds[1] = ui.min_rect().right();
+                    audio_devices(ui, &mut settings, &mut devices);
+                    bounds[2] = ui.min_rect().right();
+                    voice_mixer(ui, &mut settings.voice, snapshot);
+                    bounds[3] = ui.min_rect().right();
+                });
+        });
+        assert!(
+            bounds[3] <= bounds[0] + 0.5,
+            "settings exceed their column: {bounds:?}"
+        );
     }
 }
