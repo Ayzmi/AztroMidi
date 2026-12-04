@@ -288,7 +288,10 @@ impl Settings {
         settings.countdown_seconds = settings.countdown_seconds.clamp(0, 10);
         settings.speed = settings.speed.clamp(0.25, 2.0);
         settings.min_hold_ms = settings.min_hold_ms.clamp(5.0, 120.0);
-        settings.max_hold_ms = settings.max_hold_ms.max(settings.min_hold_ms);
+        settings.max_hold_ms = settings
+            .max_hold_ms
+            .clamp(120.0, 4000.0)
+            .max(settings.min_hold_ms);
         settings.mini_opacity = settings.mini_opacity.clamp(0.4, 1.0);
         settings.voice.piano_level = settings.voice.piano_level.clamp(0.0, 100.0);
         settings.voice.mic_level = settings.voice.mic_level.clamp(0.0, 100.0);

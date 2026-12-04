@@ -932,6 +932,16 @@ impl Desktop {
                     " ms",
                     "Shortest key press",
                 );
+                // Long notes are what sustain them on an 88-key layout.
+                slider(
+                    ui,
+                    &mut s.max_hold_ms,
+                    120.0,
+                    4000.0,
+                    50.0,
+                    " ms",
+                    "Longest key press",
+                );
             }
         });
     }
