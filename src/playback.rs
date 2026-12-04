@@ -6,6 +6,7 @@ use crate::{
     win::{self, OutputError},
 };
 use eframe::egui;
+use std::collections::HashSet;
 use std::sync::{
     Arc, Mutex,
     mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
@@ -235,6 +236,7 @@ struct Player {
     velocity_on: bool,
     last_bucket: Option<usize>,
     owners: [Option<usize>; 128],
+    pedals: HashSet<usize>,
     sustain: bool,
     restore_sustain: bool,
     last_tick: Instant,
@@ -253,6 +255,7 @@ impl Player {
             velocity_on: false,
             last_bucket: None,
             owners: [None; 128],
+            pedals: HashSet::new(),
             sustain: false,
             restore_sustain: false,
             last_tick: Instant::now(),
@@ -325,6 +328,7 @@ impl Player {
 
     fn clear_keys(&mut self) {
         self.owners.fill(None);
+        self.pedals.clear();
         self.snapshot.held.fill(false);
         self.last_bucket = None;
         self.sustain = false;
@@ -336,7 +340,25 @@ impl Player {
         self.snapshot.index = self
             .events
             .partition_point(|event| event.time < self.snapshot.position);
+        self.rebuild_pedals();
         self.last_tick = Instant::now();
+    }
+
+    // One pass over the events before the playhead; called on seek and resume,
+    // never per tick.
+    fn rebuild_pedals(&mut self) {
+        self.pedals.clear();
+        for event in &self.events[..self.snapshot.index] {
+            match event.action {
+                Action::PedalDown => {
+                    self.pedals.insert(event.id);
+                }
+                Action::PedalUp => {
+                    self.pedals.remove(&event.id);
+                }
+                _ => {}
+            }
+        }
     }
 
     fn command(&mut self, command: Command, device: &mut impl Device) -> bool {
@@ -411,6 +433,7 @@ impl Player {
                     self.seek(0.0);
                 }
                 self.last_tick = Instant::now();
+                self.rebuild_pedals();
                 if countdown > 0.0 && self.snapshot.state == State::Stopped {
                     self.start_at = Some(self.last_tick + Duration::from_secs_f64(countdown));
                     self.snapshot.countdown = countdown;
@@ -527,20 +550,16 @@ impl Player {
     }
 
     fn restore_pedal(&mut self, device: &mut impl Device) -> Result<(), OutputError> {
+        // Runs on every tick while playback waits for focus, so it reads the
+        // pedal set kept up to date by dispatch and seek instead of rescanning
+        // the whole event history on a long song.
         if self.restore_sustain {
-            let previous = self.events[..self.snapshot.index]
-                .iter()
-                .rev()
-                .find_map(|event| match event.action {
-                    Action::PedalDown => Some(true),
-                    Action::PedalUp => Some(false),
-                    _ => None,
-                });
-            if previous == Some(true) {
-                device.sustain(self.output, true)?;
-                self.sustain = true;
-            }
             self.restore_sustain = false;
+            let down = !self.pedals.is_empty();
+            if self.sustain != down {
+                device.sustain(self.output, down)?;
+                self.sustain = down;
+            }
         }
         Ok(())
     }
@@ -591,10 +610,18 @@ impl Player {
                 self.snapshot.held[pitch] = false;
             }
             Action::PedalDown | Action::PedalUp => {
+                // Overlapping pedals: any still-held down keeps sustain on, so
+                // an earlier pedal's release must not cut off a later one.
                 let down = event.action == Action::PedalDown;
-                if self.sustain != down {
-                    device.sustain(self.output, down)?;
-                    self.sustain = down;
+                if down {
+                    self.pedals.insert(event.id);
+                } else {
+                    self.pedals.remove(&event.id);
+                }
+                let held = !self.pedals.is_empty();
+                if self.sustain != held {
+                    device.sustain(self.output, held)?;
+                    self.sustain = held;
                 }
             }
             Action::Release => {}
@@ -1004,5 +1031,45 @@ mod tests {
         player.command(Command::Seek(3.0), &mut recorder);
         player.tick(player.last_tick, &mut recorder);
         assert_eq!(recorder.pedal, [true, true, true]);
+    }
+
+    #[test]
+    fn overlapping_pedals_keep_sustain_until_both_release() {
+        let mut player = Player::new();
+        let mut recorder = Recorder {
+            focused: true,
+            ..Default::default()
+        };
+        let pedal = |time, down, id| Event {
+            time,
+            action: if down {
+                Action::PedalDown
+            } else {
+                Action::PedalUp
+            },
+            pitch: 0,
+            velocity: 0,
+            id,
+        };
+        player.events = Arc::new([
+            pedal(0.0, true, 0),
+            pedal(1.0, true, 1),
+            pedal(2.0, false, 0),
+            pedal(3.0, false, 1),
+        ]);
+        player.snapshot.length = 3.0;
+        player.command(Command::Play(0.0), &mut recorder);
+        let start = player.last_tick;
+        player.tick(start, &mut recorder);
+        player.tick(start + Duration::from_secs(2), &mut recorder);
+        player.tick(start + Duration::from_secs(3), &mut recorder);
+        assert_eq!(recorder.pedal, [true]);
+        // Resuming mid-overlap restores the merged state, not the last event.
+        player.command(Command::Pause, &mut recorder);
+        player.command(Command::Seek(1.5), &mut recorder);
+        player.snapshot.state = State::Playing;
+        player.command(Command::Play(0.0), &mut recorder);
+        player.tick(start + Duration::from_secs(4), &mut recorder);
+        assert_eq!(recorder.pedal, [true, false, true]);
     }
 }
