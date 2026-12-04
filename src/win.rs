@@ -465,6 +465,9 @@ const SHIFT: u16 = 0x2a;
 const CTRL: u16 = 0x1d;
 const ALT: u16 = 0x38;
 const SPACE: u16 = 0x39;
+// Windows drops the tail of long SendInput batches when another app holds the
+// input queue; small batches keep a failure limited to a few keys we can lift.
+const RELEASE_BATCH: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputError {
@@ -727,18 +730,27 @@ impl Outputs {
         if !roblox_focused() {
             return Err(OutputError::FocusLost);
         }
-        let sent = unsafe {
-            SendInput(
-                input.len() as u32,
-                input.as_ptr(),
-                std::mem::size_of::<INPUT>() as i32,
-            )
-        } as usize;
-        if sent == input.len() {
+        let mut sent_all = 0;
+        let mut short = false;
+        for batch in input.chunks(RELEASE_BATCH) {
+            let sent = unsafe {
+                SendInput(
+                    batch.len() as u32,
+                    batch.as_ptr(),
+                    std::mem::size_of::<INPUT>() as i32,
+                )
+            } as usize;
+            sent_all += sent;
+            if sent < batch.len() {
+                short = true;
+                break;
+            }
+        }
+        if !short {
             return Ok(());
         }
         // A short write may have sent a key-down without its matching key-up.
-        for event in input.iter().take(sent) {
+        for event in input.iter().take(sent_all) {
             let key = unsafe { event.Anonymous.ki };
             let scan = usize::from(key.wScan);
             let down = key.dwFlags & KEYEVENTF_KEYUP == 0;
@@ -750,7 +762,7 @@ impl Outputs {
                 }
             }
         }
-        self.pending |= sent > 0;
+        self.pending |= sent_all > 0;
         Err(if roblox_focused() {
             OutputError::KeyboardUnavailable
         } else {
