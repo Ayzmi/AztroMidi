@@ -179,7 +179,7 @@ struct Desktop {
     library: Library,
     filter: String,
     favorites_only: bool,
-    visible_filter: Option<(String, bool)>,
+    visible_filter: Option<(String, bool, u64)>,
     visible_songs: Vec<usize>,
     selected: Option<PathBuf>,
     song: Option<SongState>,
@@ -532,16 +532,20 @@ impl Desktop {
     }
 
     fn refresh_visible_songs(&mut self) {
+        // The revision guard matters: library.add/reload re-sort the songs, so a
+        // cached row would otherwise point at a different song until the next
+        // filter change.
+        let revision = self.library.revision();
         if self
             .visible_filter
             .as_ref()
-            .is_some_and(|(filter, favorites)| {
-                filter == &self.filter && *favorites == self.favorites_only
+            .is_some_and(|(filter, favorites, cached)| {
+                filter == &self.filter && *favorites == self.favorites_only && *cached == revision
             })
         {
             return;
         }
-        self.visible_filter = Some((self.filter.clone(), self.favorites_only));
+        self.visible_filter = Some((self.filter.clone(), self.favorites_only, revision));
         let query = self.filter.trim().to_lowercase();
         self.visible_songs.clear();
         self.visible_songs.extend(
@@ -910,8 +914,14 @@ impl eframe::App for Desktop {
         self.shortcuts();
         self.update_import();
         self.library.update_durations();
-        if self.rebuild_at.is_some_and(|at| now >= at) {
-            self.rebuild(true);
+        if let Some(at) = self.rebuild_at {
+            if now >= at {
+                self.rebuild(true);
+            } else {
+                // Re-arm every frame: egui forgets wakeups that were requested
+                // earlier, and an unrelated repaint before `at` would cancel it.
+                ctx.request_repaint_after(at - now);
+            }
         }
         let snapshot = self.snapshot();
         if snapshot.finished > self.finished {

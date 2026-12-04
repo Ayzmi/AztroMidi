@@ -57,6 +57,8 @@ impl Song {
 pub struct Library {
     pub root: PathBuf,
     pub songs: Vec<Song>,
+    // Bumped on every reorder or removal so cached row indexes can be dropped.
+    revision: u64,
     extras: Vec<PathBuf>,
     durations: Option<Receiver<(PathBuf, SongDuration)>>,
     imports: Option<Receiver<ImportResult>>,
@@ -67,6 +69,7 @@ impl Library {
         Self {
             root,
             songs: Vec::new(),
+            revision: 0,
             extras: Vec::new(),
             durations: None,
             imports: None,
@@ -91,6 +94,7 @@ impl Library {
             .map(|path| Song::new(path, &self.root))
             .collect();
         self.sort_songs();
+        self.revision = self.revision.wrapping_add(1);
         self.scan_durations(ctx);
         result
     }
@@ -107,8 +111,15 @@ impl Library {
             self.songs.push(Song::new(path, &self.root));
         }
         self.sort_songs();
+        self.revision = self.revision.wrapping_add(1);
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    // The library is always kept sorted so callers can index it directly.
+    // Anything that reorders or removes rows must bump the revision.
     fn sort_songs(&mut self) {
         self.songs.sort_unstable_by(|left, right| {
             left.filter
@@ -120,6 +131,7 @@ impl Library {
     pub fn remove(&mut self, path: &Path) {
         self.songs.retain(|song| !same(&song.path, path));
         self.extras.retain(|extra| !same(extra, path));
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn scan_durations(&mut self, ctx: &egui::Context) {
