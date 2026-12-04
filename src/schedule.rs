@@ -4,6 +4,7 @@ use crate::{
     midi::{Midi, Note},
     settings::{OutOfRange, Output, Settings, Sustain},
 };
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Action {
@@ -112,9 +113,22 @@ pub fn build(
     }
 
     if voice || settings.sustain == Sustain::FollowPedal {
+        // Down and up events share an id so playback can pair them. Tracks may
+        // hold a pedal at the same time, so match each up with its own down.
+        let mut pedal_holds: HashMap<usize, Vec<usize>> = HashMap::new();
         for pedal in &midi.pedal {
             if tracks.get(pedal.track) == Some(&true) {
                 let mark = breathing.partition_point(|&(time, _)| time <= pedal.time) - 1;
+                let id = if pedal.down {
+                    let id = events.len();
+                    pedal_holds.entry(pedal.track).or_default().push(id);
+                    id
+                } else {
+                    pedal_holds
+                        .get_mut(&pedal.track)
+                        .and_then(Vec::pop)
+                        .unwrap_or(events.len())
+                };
                 events.push(Event {
                     time: pedal.time + breathing[mark].1,
                     action: if pedal.down {
@@ -124,7 +138,7 @@ pub fn build(
                     },
                     pitch: 0,
                     velocity: 0,
-                    id: events.len(),
+                    id,
                 });
             }
         }
@@ -221,5 +235,51 @@ mod tests {
         assert_eq!(events[2].action, Action::PedalDown);
         assert_eq!(events[3].time, 6.0);
         assert_eq!(events[5].action, Action::PedalUp);
+        assert_eq!(events[2].id, events[5].id);
+    }
+
+    #[test]
+    fn overlapping_pedals_pair_with_their_own_release() {
+        let midi = Midi {
+            notes: Vec::new(),
+            pedal: vec![
+                Pedal {
+                    track: 0,
+                    time: 0.0,
+                    down: true,
+                },
+                Pedal {
+                    track: 1,
+                    time: 1.0,
+                    down: true,
+                },
+                Pedal {
+                    track: 0,
+                    time: 2.0,
+                    down: false,
+                },
+                Pedal {
+                    track: 1,
+                    time: 3.0,
+                    down: false,
+                },
+            ],
+            tracks: Vec::new(),
+            duration: 4.0,
+            bpm: 120.0,
+        };
+        let mut settings = Settings {
+            output: Output::Voice,
+            ..Settings::default()
+        };
+        settings.humanize.enabled = false;
+        let mut human = Humanizer::new(settings.humanize.clone(), 7);
+        let events = build(&midi, &[true, true], 0, &settings, &mut human);
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0].action, Action::PedalDown);
+        assert_eq!(events[0].id, events[2].id);
+        assert_eq!(events[1].action, Action::PedalDown);
+        assert_eq!(events[1].id, events[3].id);
+        assert_ne!(events[0].id, events[1].id);
     }
 }

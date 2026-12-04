@@ -1062,14 +1062,14 @@ mod tests {
         let start = player.last_tick;
         player.tick(start, &mut recorder);
         player.tick(start + Duration::from_secs(2), &mut recorder);
-        player.tick(start + Duration::from_secs(3), &mut recorder);
         assert_eq!(recorder.pedal, [true]);
+        player.tick(start + Duration::from_secs(3), &mut recorder);
+        assert_eq!(recorder.pedal, [true, false]);
         // Resuming mid-overlap restores the merged state, not the last event.
         player.command(Command::Pause, &mut recorder);
         player.command(Command::Seek(1.5), &mut recorder);
-        player.snapshot.state = State::Playing;
         player.command(Command::Play(0.0), &mut recorder);
-        player.tick(start + Duration::from_secs(4), &mut recorder);
+        player.tick(player.last_tick + Duration::from_millis(50), &mut recorder);
         assert_eq!(recorder.pedal, [true, false, true]);
     }
 }
