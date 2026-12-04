@@ -6,7 +6,7 @@ use crate::{
 use std::{
     collections::VecDeque,
     ptr::null_mut,
-    slice,
+    slice, thread,
     time::{Duration, Instant},
 };
 use windows::{
@@ -47,6 +47,7 @@ impl Endpoint {
 pub struct Devices {
     pub destinations: Vec<Endpoint>,
     pub microphones: Vec<Endpoint>,
+    pub cable_output: bool,
 }
 
 impl Devices {
@@ -55,10 +56,12 @@ impl Devices {
         let devices = enumerator()?;
         let destinations = endpoints(&devices, eRender)?;
         let mut microphones = endpoints(&devices, eCapture)?;
+        let cable_output = microphones.iter().any(Endpoint::is_virtual_cable);
         microphones.retain(|device| !device.is_virtual_cable());
         Ok(Self {
             destinations,
             microphones,
+            cable_output,
         })
     }
 
@@ -67,6 +70,57 @@ impl Devices {
             .iter()
             .find(|device| cable_render(&device.name))
     }
+}
+
+/// Sends a short tone through VB-CABLE and listens on CABLE Output.
+/// The peak level tells the settings page whether the loop is alive.
+pub fn test_cable() -> std::result::Result<f32, String> {
+    let _com = Apartment::enter().map_err(|_| "Windows audio could not start.".to_string())?;
+    let devices =
+        enumerator().map_err(|_| "Windows audio devices could not be listed.".to_string())?;
+    let render = endpoints(&devices, eRender)
+        .map_err(|_| "Windows audio devices could not be listed.".to_string())?
+        .into_iter()
+        .find(|device| cable_render(&device.name))
+        .ok_or_else(|| "CABLE Input was not found. Install VB-CABLE first.".to_string())?;
+    let capture = endpoints(&devices, eCapture)
+        .map_err(|_| "Windows audio devices could not be listed.".to_string())?
+        .into_iter()
+        .find(|device| cable_device(&device.name))
+        .ok_or_else(|| "CABLE Output was not found. Install VB-CABLE first.".to_string())?;
+    let render_device = unsafe { devices.GetDevice(&HSTRING::from(&render.id)) }
+        .map_err(|_| "CABLE Input could not be opened.".to_string())?;
+    let output = RenderStream::open(&render_device)
+        .map_err(|_| "CABLE Input could not be opened.".to_string())?;
+    let mut input = Microphone::open_cable(&devices, &capture.id)
+        .map_err(|_| "CABLE Output could not be opened.".to_string())?;
+    input
+        .start()
+        .map_err(|_| "CABLE Output could not be started.".to_string())?;
+    output
+        .start()
+        .map_err(|_| "CABLE Input could not be started.".to_string())?;
+
+    let mut phase = 0.0_f32;
+    let mut peak = 0.0_f32;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(900) {
+        output
+            .write(|| {
+                let sample = (phase * std::f32::consts::TAU).sin() * 0.3;
+                phase = (phase + 440.0 / RATE as f32).fract();
+                (sample * f32::from(i16::MAX)) as i16
+            })
+            .map_err(|_| "CABLE Input stopped during the test.".to_string())?;
+        input
+            .read()
+            .map_err(|_| "CABLE Output stopped during the test.".to_string())?;
+        peak = peak.max(input.peak);
+        thread::sleep(Duration::from_millis(4));
+    }
+    let _ = output.stop();
+    let _ = input.stop();
+    Ok(peak)
 }
 
 fn cable_render(name: &str) -> bool {
@@ -679,8 +733,16 @@ struct Microphone {
 
 impl Microphone {
     fn open(devices: &IMMDeviceEnumerator, id: &str) -> Result<Self> {
+        Self::open_inner(devices, id, false)
+    }
+
+    fn open_cable(devices: &IMMDeviceEnumerator, id: &str) -> Result<Self> {
+        Self::open_inner(devices, id, true)
+    }
+
+    fn open_inner(devices: &IMMDeviceEnumerator, id: &str, allow_cable: bool) -> Result<Self> {
         let device = unsafe { devices.GetDevice(&HSTRING::from(id))? };
-        if cable_device(&device_name(&device)?) {
+        if !allow_cable && cable_device(&device_name(&device)?) {
             return Err(windows::core::Error::from(
                 windows::Win32::Foundation::E_INVALIDARG,
             ));

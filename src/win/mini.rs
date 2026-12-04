@@ -11,13 +11,17 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::{
     HiDpi::{GetDpiForSystem, GetDpiForWindow},
-    Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+    Input::KeyboardAndMouse::{
+        ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    },
     WindowsAndMessaging::*,
 };
 
 const CLASS: &str = "AztroMidi.Rust.Mini";
 const WIDTH: i32 = 300;
 const HEIGHT: i32 = 190;
+const HEADER: i32 = 38;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
@@ -57,6 +61,9 @@ struct State {
     view: RefCell<Option<View>>,
     drag: Cell<Option<(POINT, POINT)>>,
     clicked: Cell<Option<usize>>,
+    hover: Cell<Option<usize>>,
+    pressed: Cell<Option<usize>>,
+    tracking: Cell<bool>,
     opacity: Cell<u8>,
 }
 
@@ -77,6 +84,9 @@ impl Mini {
             view: RefCell::new(None),
             drag: Cell::new(None),
             clicked: Cell::new(None),
+            hover: Cell::new(None),
+            pressed: Cell::new(None),
+            tracking: Cell::new(false),
             opacity: Cell::new(0),
         });
         let hwnd = unsafe {
@@ -214,52 +224,64 @@ fn physical(value: i32, scale: f64) -> i32 {
     (f64::from(value) * scale).round() as i32
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Icon {
+    Snap,
+    Expand,
+    Previous,
+    Toggle,
+    Stop,
+    Next,
+    Slower,
+    Faster,
+}
+
 #[derive(Clone, Copy)]
 struct Button {
-    label: &'static str,
+    icon: Icon,
     rect: [i32; 4],
     action: Action,
 }
 
 const BUTTONS: [Button; 8] = [
     Button {
-        label: "Snap",
-        rect: [177, 10, 221, 35],
+        icon: Icon::Snap,
+        rect: [242, 8, 266, 30],
         action: Action::Snap,
     },
     Button {
-        label: "Expand",
-        rect: [225, 10, 289, 35],
+        icon: Icon::Expand,
+        rect: [270, 8, 294, 30],
         action: Action::Expand,
     },
     Button {
-        label: "Prev",
-        rect: [11, 112, 51, 142],
+        icon: Icon::Previous,
+        rect: [78, 122, 108, 150],
         action: Action::Previous,
     },
     Button {
-        label: "Play",
-        rect: [55, 112, 116, 142],
+        icon: Icon::Toggle,
+        rect: [114, 118, 150, 154],
         action: Action::Toggle,
     },
     Button {
-        label: "Stop",
-        rect: [120, 112, 166, 142],
+        icon: Icon::Stop,
+        rect: [156, 122, 186, 150],
         action: Action::Stop,
     },
     Button {
-        label: "Next",
-        rect: [170, 112, 211, 142],
+        icon: Icon::Next,
+        rect: [192, 122, 222, 150],
         action: Action::Next,
     },
     Button {
-        label: "-",
-        rect: [222, 112, 253, 142],
+        icon: Icon::Slower,
+        rect: [234, 122, 258, 150],
         action: Action::Slower,
     },
     Button {
-        label: "+",
-        rect: [258, 112, 289, 142],
+        icon: Icon::Faster,
+        rect: [262, 122, 286, 150],
         action: Action::Faster,
     },
 ];
@@ -290,25 +312,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
                     paint(hwnd, state);
                     0
                 }
-                WM_LBUTTONDOWN => {
-                    let (x, y) = mouse(hwnd, lparam);
-                    state.clicked.set(button_at(x, y));
-                    if state.clicked.get().is_none() && y < 43 {
-                        let mut at = POINT { x: 0, y: 0 };
-                        let mut rect: RECT = std::mem::zeroed();
-                        GetCursorPos(&mut at);
-                        GetWindowRect(hwnd, &mut rect);
-                        state.drag.set(Some((
-                            at,
-                            POINT {
-                                x: rect.left,
-                                y: rect.top,
-                            },
-                        )));
-                    }
-                    SetCapture(hwnd);
-                    0
-                }
                 WM_MOUSEMOVE => {
                     if let Some((start, corner)) = state.drag.get() {
                         let mut now = POINT { x: 0, y: 0 };
@@ -322,12 +325,58 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
                             0,
                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                         );
+                    } else {
+                        let (x, y) = mouse(hwnd, lparam);
+                        let hover = button_at(x, y);
+                        if state.hover.get() != hover {
+                            state.hover.set(hover);
+                            InvalidateRect(hwnd, null(), 0);
+                        }
+                        if !state.tracking.get() {
+                            let mut track: TRACKMOUSEEVENT = std::mem::zeroed();
+                            track.cbSize = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
+                            track.dwFlags = TME_LEAVE;
+                            track.hwndTrack = hwnd;
+                            TrackMouseEvent(&mut track);
+                            state.tracking.set(true);
+                        }
                     }
+                    0
+                }
+                WM_MOUSELEAVE => {
+                    state.tracking.set(false);
+                    if state.hover.take().is_some() {
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    0
+                }
+                WM_LBUTTONDOWN => {
+                    let (x, y) = mouse(hwnd, lparam);
+                    let hit = button_at(x, y);
+                    state.pressed.set(hit);
+                    state.clicked.set(hit);
+                    if hit.is_none() && y < HEADER {
+                        let mut at = POINT { x: 0, y: 0 };
+                        let mut rect: RECT = std::mem::zeroed();
+                        GetCursorPos(&mut at);
+                        GetWindowRect(hwnd, &mut rect);
+                        state.drag.set(Some((
+                            at,
+                            POINT {
+                                x: rect.left,
+                                y: rect.top,
+                            },
+                        )));
+                        state.hover.set(None);
+                    }
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
                     0
                 }
                 WM_LBUTTONUP => {
                     let clicked = state.clicked.take();
                     let drag = state.drag.take();
+                    state.pressed.set(None);
                     ReleaseCapture();
                     let (x, y) = mouse(hwnd, lparam);
                     if let Some(index) = clicked.filter(|index| button_at(x, y) == Some(*index)) {
@@ -343,11 +392,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
                             ));
                         }
                     }
+                    state.hover.set(button_at(x, y));
+                    InvalidateRect(hwnd, null(), 0);
                     0
                 }
                 WM_CAPTURECHANGED => {
                     state.drag.set(None);
                     state.clicked.set(None);
+                    state.pressed.set(None);
+                    InvalidateRect(hwnd, null(), 0);
                     0
                 }
                 _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -374,31 +427,37 @@ fn paint(hwnd: HWND, state: &State) {
         let dc = CreateCompatibleDC(target);
         let bitmap = CreateCompatibleBitmap(target, width, height);
         let old_bitmap = SelectObject(dc, bitmap);
-        let face = wide("Segoe UI");
-        let font = CreateFontW(
-            -physical(15, scale),
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            face.as_ptr(),
-        );
-        let old_font = SelectObject(dc, font);
+        let heading = font(scale, 14, 600);
+        let small = font(scale, 11, 400);
+        let tiny = font(scale, 9, 400);
         SetBkMode(dc, TRANSPARENT as i32);
+
         fill(dc, [0, 0, WIDTH, HEIGHT], scale, SURFACE);
+        fill(dc, [1, 1, WIDTH - 1, HEADER], scale, NAVIGATION);
+        fill(dc, [1, HEADER - 1, WIDTH - 1, HEADER], scale, SEPARATOR);
         outline(dc, [0, 0, WIDTH, HEIGHT], scale, OUTLINE);
-        fill(dc, [1, 1, WIDTH - 1, 43], scale, NAVIGATION);
-        fill(dc, [1, 43, WIDTH - 1, 44], scale, SEPARATOR);
+        round_fill(dc, [12, 15, 18, 21], scale, 1, BRAND);
+        text(
+            dc,
+            "AztroMidi",
+            [24, 8, 200, 30],
+            scale,
+            TEXT,
+            DT_LEFT,
+            heading,
+        );
+
         let contents = state.view.borrow();
         if let Some(view) = contents.as_ref() {
+            text(
+                dc,
+                &view.title,
+                [12, 42, 288, 64],
+                scale,
+                TEXT,
+                DT_LEFT,
+                heading,
+            );
             let status_color = if view.output_problem {
                 WARNING
             } else if view.playing {
@@ -406,56 +465,307 @@ fn paint(hwnd: HWND, state: &State) {
             } else {
                 MUTED
             };
-            text(dc, &view.title, [11, 10, 172, 35], scale, TEXT, false);
+            round_fill(dc, [13, 72, 19, 78], scale, 3, status_color);
             text(
                 dc,
                 view.status,
-                [11, 45, 186, 67],
+                [24, 66, 210, 84],
                 scale,
                 status_color,
-                false,
+                DT_LEFT,
+                small,
             );
-            text(dc, &view.speed, [224, 45, 290, 67], scale, TEXT, true);
-            fill(dc, [11, 72, 289, 77], scale, OUTLINE);
-            fill(
+            text(
                 dc,
-                [11, 72, 11 + (278.0 * view.progress) as i32, 77],
+                &view.speed,
+                [212, 66, 288, 84],
                 scale,
-                BRAND,
+                MUTED,
+                DT_RIGHT,
+                small,
             );
-            text(dc, &view.elapsed, [11, 81, 96, 102], scale, MUTED, false);
-            text(dc, &view.duration, [229, 81, 289, 102], scale, MUTED, true);
-            fill(dc, [11, 153, 289, 179], scale, NAVIGATION);
-            outline(dc, [11, 153, 289, 179], scale, SEPARATOR);
-            text(dc, &view.next, [18, 153, 283, 179], scale, ACCENT, false);
-            for button in BUTTONS {
-                let primary = matches!(button.action, Action::Toggle);
-                let selected = matches!(button.action, Action::Snap) && view.snapped;
-                let (background, border, foreground) = if primary {
-                    (BRAND, ACCENT, BASE)
-                } else if selected {
-                    (SELECTION, ACCENT, ACCENT)
-                } else {
-                    (CONTROL, OUTLINE, TEXT)
-                };
-                fill(dc, button.rect, scale, background);
-                outline(dc, button.rect, scale, border);
-                let label = if primary && view.playing {
-                    "Pause"
-                } else {
-                    button.label
-                };
-                text(dc, label, button.rect, scale, foreground, true);
+            round_fill(dc, [12, 92, 288, 96], scale, 2, OUTLINE);
+            let played = 12 + (276.0 * view.progress.clamp(0.0, 1.0)) as i32;
+            if played > 12 {
+                round_fill(dc, [12, 92, played, 96], scale, 2, BRAND);
             }
+            text(
+                dc,
+                &view.elapsed,
+                [12, 100, 90, 116],
+                scale,
+                MUTED,
+                DT_LEFT,
+                tiny,
+            );
+            text(
+                dc,
+                &view.duration,
+                [210, 100, 288, 116],
+                scale,
+                MUTED,
+                DT_RIGHT,
+                tiny,
+            );
+            for (index, button) in BUTTONS.iter().enumerate() {
+                draw_button(
+                    dc,
+                    *button,
+                    scale,
+                    view,
+                    state.hover.get() == Some(index),
+                    state.pressed.get() == Some(index),
+                );
+            }
+            round_fill(dc, [12, 160, 288, 182], scale, 5, NAVIGATION);
+            round_outline(dc, [12, 160, 288, 182], scale, 5, SEPARATOR);
+            text(dc, "NEXT", [18, 160, 48, 182], scale, MUTED, DT_LEFT, tiny);
+            let next = if view.next.is_empty() {
+                "—"
+            } else {
+                view.next.as_str()
+            };
+            text(
+                dc,
+                next,
+                [50, 160, 282, 182],
+                scale,
+                if view.next.is_empty() { MUTED } else { ACCENT },
+                DT_LEFT,
+                small,
+            );
         }
+
         BitBlt(target, 0, 0, width, height, dc, 0, 0, SRCCOPY);
-        SelectObject(dc, old_font);
-        DeleteObject(font);
+        DeleteObject(heading);
+        DeleteObject(small);
+        DeleteObject(tiny);
         SelectObject(dc, old_bitmap);
         DeleteObject(bitmap);
         DeleteDC(dc);
         EndPaint(hwnd, &paint);
     }
+}
+
+fn draw_button(dc: HDC, button: Button, scale: f64, view: &View, hover: bool, pressed: bool) {
+    let primary = button.icon == Icon::Toggle;
+    let selected = button.icon == Icon::Snap && view.snapped;
+    let (background, border, foreground) = if primary {
+        let fill = if pressed {
+            mix(BRAND, BASE, 0.18)
+        } else if hover {
+            ACCENT
+        } else {
+            BRAND
+        };
+        (fill, fill, BASE)
+    } else if selected {
+        (
+            if hover {
+                mix(SELECTION, HOVER, 0.22)
+            } else {
+                SELECTION
+            },
+            ACCENT,
+            ACCENT,
+        )
+    } else {
+        let fill = if pressed {
+            mix(HOVER, BASE, 0.18)
+        } else if hover {
+            HOVER
+        } else {
+            CONTROL
+        };
+        (fill, OUTLINE, TEXT)
+    };
+    let radius = if primary { 6 } else { 5 };
+    round_fill(dc, button.rect, scale, radius, background);
+    if border != background {
+        round_outline(dc, button.rect, scale, radius, border);
+    }
+    icon(
+        dc,
+        button.icon,
+        button.rect,
+        scale,
+        foreground,
+        view.playing,
+    );
+}
+
+fn icon(dc: HDC, kind: Icon, rect: [i32; 4], scale: f64, color: egui::Color32, playing: bool) {
+    unsafe {
+        let rect = scaled(rect, scale);
+        let cx = (rect.left + rect.right) / 2;
+        let cy = (rect.top + rect.bottom) / 2;
+        let u = |value: i32| physical(value, scale);
+        let brush = CreateSolidBrush(colorref(color));
+        let old_brush = SelectObject(dc, brush);
+        let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        match kind {
+            Icon::Toggle => {
+                if playing {
+                    let bar = u(3).max(1);
+                    let gap = u(3).max(1);
+                    let height = u(12).max(2);
+                    let top = cy - height / 2;
+                    let left = cx - gap - bar;
+                    FillRect(
+                        dc,
+                        &RECT {
+                            left,
+                            top,
+                            right: left + bar,
+                            bottom: top + height,
+                        },
+                        brush,
+                    );
+                    let right = cx + gap;
+                    FillRect(
+                        dc,
+                        &RECT {
+                            left: right,
+                            top,
+                            right: right + bar,
+                            bottom: top + height,
+                        },
+                        brush,
+                    );
+                } else {
+                    let points = [
+                        POINT {
+                            x: cx - u(4),
+                            y: cy - u(7),
+                        },
+                        POINT {
+                            x: cx - u(4),
+                            y: cy + u(7),
+                        },
+                        POINT {
+                            x: cx + u(7),
+                            y: cy,
+                        },
+                    ];
+                    Polygon(dc, points.as_ptr(), points.len() as i32);
+                }
+            }
+            Icon::Stop => {
+                let half = u(5).max(1);
+                FillRect(
+                    dc,
+                    &RECT {
+                        left: cx - half,
+                        top: cy - half,
+                        right: cx + half,
+                        bottom: cy + half,
+                    },
+                    brush,
+                );
+            }
+            Icon::Previous | Icon::Next => {
+                let direction = if kind == Icon::Previous { -1 } else { 1 };
+                let bar_x = cx + direction * u(6);
+                FillRect(
+                    dc,
+                    &RECT {
+                        left: bar_x - u(1),
+                        top: cy - u(6),
+                        right: bar_x + u(1),
+                        bottom: cy + u(6),
+                    },
+                    brush,
+                );
+                let points = [
+                    POINT {
+                        x: cx - direction * u(5),
+                        y: cy - u(6),
+                    },
+                    POINT {
+                        x: cx - direction * u(5),
+                        y: cy + u(6),
+                    },
+                    POINT {
+                        x: cx + direction * u(3),
+                        y: cy,
+                    },
+                ];
+                Polygon(dc, points.as_ptr(), points.len() as i32);
+            }
+            Icon::Slower | Icon::Faster => {
+                FillRect(
+                    dc,
+                    &RECT {
+                        left: cx - u(4),
+                        top: cy - u(1),
+                        right: cx + u(4),
+                        bottom: cy + u(1),
+                    },
+                    brush,
+                );
+                if kind == Icon::Faster {
+                    FillRect(
+                        dc,
+                        &RECT {
+                            left: cx - u(1),
+                            top: cy - u(4),
+                            right: cx + u(1),
+                            bottom: cy + u(4),
+                        },
+                        brush,
+                    );
+                }
+            }
+            Icon::Snap => {
+                let monitor = RECT {
+                    left: cx - u(7),
+                    top: cy - u(5),
+                    right: cx + u(3),
+                    bottom: cy + u(4),
+                };
+                FrameRect(dc, &monitor, brush);
+                FillRect(
+                    dc,
+                    &RECT {
+                        left: cx + u(5),
+                        top: cy - u(7),
+                        right: cx + u(7),
+                        bottom: cy + u(6),
+                    },
+                    brush,
+                );
+            }
+            Icon::Expand => {
+                let outer = RECT {
+                    left: cx - u(7),
+                    top: cy - u(7),
+                    right: cx + u(7),
+                    bottom: cy + u(7),
+                };
+                FrameRect(dc, &outer, brush);
+                let inner = RECT {
+                    left: cx - u(3),
+                    top: cy - u(3),
+                    right: cx + u(3),
+                    bottom: cy + u(3),
+                };
+                FrameRect(dc, &inner, brush);
+            }
+        }
+        SelectObject(dc, old_pen);
+        SelectObject(dc, old_brush);
+        DeleteObject(brush);
+    }
+}
+
+fn mix(from: egui::Color32, to: egui::Color32, amount: f32) -> egui::Color32 {
+    let amount = amount.clamp(0.0, 1.0);
+    let blend = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount) as u8;
+    egui::Color32::from_rgb(
+        blend(from.r(), to.r()),
+        blend(from.g(), to.g()),
+        blend(from.b(), to.b()),
+    )
 }
 
 fn colorref(color: egui::Color32) -> COLORREF {
@@ -487,11 +797,85 @@ fn outline(dc: HDC, rect: [i32; 4], scale: f64, color: egui::Color32) {
     }
 }
 
-fn text(dc: HDC, label: &str, rect: [i32; 4], scale: f64, color: egui::Color32, centered: bool) {
+fn round_fill(dc: HDC, rect: [i32; 4], scale: f64, radius: i32, color: egui::Color32) {
+    unsafe {
+        let brush = CreateSolidBrush(colorref(color));
+        let old_brush = SelectObject(dc, brush);
+        let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        let rect = scaled(rect, scale);
+        let diameter = physical(radius * 2, scale).max(2);
+        RoundRect(
+            dc,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            diameter,
+            diameter,
+        );
+        SelectObject(dc, old_pen);
+        SelectObject(dc, old_brush);
+        DeleteObject(brush);
+    }
+}
+
+fn round_outline(dc: HDC, rect: [i32; 4], scale: f64, radius: i32, color: egui::Color32) {
+    unsafe {
+        let pen = CreatePen(PS_SOLID, 1, colorref(color));
+        let old_pen = SelectObject(dc, pen);
+        let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        let rect = scaled(rect, scale);
+        let diameter = physical(radius * 2, scale).max(2);
+        RoundRect(
+            dc,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            diameter,
+            diameter,
+        );
+        SelectObject(dc, old_brush);
+        SelectObject(dc, old_pen);
+        DeleteObject(pen);
+    }
+}
+
+fn font(scale: f64, size: i32, weight: i32) -> HFONT {
+    let face = wide("Segoe UI");
+    unsafe {
+        CreateFontW(
+            -physical(size, scale),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            face.as_ptr(),
+        )
+    }
+}
+
+fn text(
+    dc: HDC,
+    label: &str,
+    rect: [i32; 4],
+    scale: f64,
+    color: egui::Color32,
+    align: u32,
+    font: HFONT,
+) {
     let mut rect = scaled(rect, scale);
     let wide = wide(label);
-    let align = if centered { DT_CENTER } else { DT_LEFT };
     unsafe {
+        let old = SelectObject(dc, font);
         SetTextColor(dc, colorref(color));
         DrawTextW(
             dc,
@@ -500,5 +884,6 @@ fn text(dc: HDC, label: &str, rect: [i32; 4], scale: f64, color: egui::Color32, 
             &mut rect,
             align | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
+        SelectObject(dc, old);
     }
 }

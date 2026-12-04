@@ -2,9 +2,10 @@ use super::*;
 use crate::appearance::*;
 use crate::settings::{DropAction, Humanize, Layout, OutOfRange, Sustain};
 use egui::{
-    Align, Align2, Color32, FontData, FontFamily, FontId, Frame, Margin, Rect, RichText, Stroke,
-    StrokeKind, Ui, Vec2,
+    Align, Align2, Color32, FontData, FontFamily, FontId, Frame, Margin, Pos2, Rect, RichText,
+    Sense, Stroke, StrokeKind, Ui, Vec2,
 };
+use std::time::{Duration, Instant};
 
 pub(super) fn setup(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
@@ -17,8 +18,11 @@ pub(super) fn setup(ctx: &egui::Context) {
     ] {
         style.text_styles.insert(kind, font);
     }
+    style.animation_time = 0.12;
     style.visuals = egui::Visuals::dark();
     let visuals = &mut style.visuals;
+    visuals.window_corner_radius = 7.into();
+    visuals.menu_corner_radius = 6.into();
     visuals.panel_fill = BASE;
     visuals.window_fill = LIBRARY;
     visuals.window_stroke = Stroke::new(1.0_f32, OUTLINE);
@@ -83,13 +87,263 @@ fn panel(color: Color32, margin: i8) -> Frame {
 }
 
 fn card(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
-    panel(SURFACE, 15)
-        .corner_radius(6)
+    panel(SURFACE, 14)
+        .corner_radius(7)
         .stroke(Stroke::new(1.0_f32, SEPARATOR))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             contents(ui);
         });
+}
+
+fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
+    let amount = amount.clamp(0.0, 1.0);
+    let blend = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount) as u8;
+    Color32::from_rgb(
+        blend(from.r(), to.r()),
+        blend(from.g(), to.g()),
+        blend(from.b(), to.b()),
+    )
+}
+
+fn with_alpha(color: Color32, alpha: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+impl ToastKind {
+    fn color(self) -> Color32 {
+        match self {
+            Self::Info => TEXT,
+            Self::Good => ACCENT,
+            Self::Warn => WARNING,
+        }
+    }
+}
+
+fn chip(ui: &mut Ui, text: &str, color: Color32) -> egui::Response {
+    Frame::new()
+        .fill(CONTROL)
+        .corner_radius(4)
+        .inner_margin(Margin::symmetric(7, 2))
+        .show(ui, |ui| ui.label(RichText::new(text).small().color(color)))
+        .response
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    Toggle,
+    Stop,
+    Previous,
+    Next,
+    Random,
+}
+
+fn transport_button(
+    ui: &mut Ui,
+    icon: Transport,
+    tooltip: &str,
+    enabled: bool,
+    primary: bool,
+    morph: f32,
+) -> egui::Response {
+    let size = if primary {
+        Vec2::new(46.0, 36.0)
+    } else {
+        Vec2::new(34.0, 32.0)
+    };
+    let (rect, response) = ui.allocate_exact_size(
+        size,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let response = response.on_hover_text(tooltip);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tooltip));
+    if ui.is_rect_visible(rect) {
+        let hover = if enabled {
+            ui.ctx()
+                .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.10)
+        } else {
+            0.0
+        };
+        let pressed = if enabled && response.is_pointer_button_down_on() {
+            1.0
+        } else {
+            0.0
+        };
+        let fill = if primary {
+            mix(mix(BRAND, ACCENT, hover * 0.4), BASE, pressed * 0.16)
+        } else {
+            mix(mix(CONTROL, HOVER, hover), BASE, pressed * 0.2)
+        };
+        let fill = if enabled { fill } else { CONTROL };
+        let stroke = if primary {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0_f32, if enabled { OUTLINE } else { SEPARATOR })
+        };
+        ui.painter().rect(rect, 6, fill, stroke, StrokeKind::Inside);
+        let color = if primary {
+            if enabled { BASE } else { MUTED }
+        } else if enabled {
+            TEXT
+        } else {
+            MUTED
+        };
+        paint_transport(ui.painter(), rect, icon, color, morph);
+    }
+    response
+}
+
+fn paint_transport(
+    painter: &egui::Painter,
+    rect: Rect,
+    icon: Transport,
+    color: Color32,
+    morph: f32,
+) {
+    let center = rect.center();
+    match icon {
+        Transport::Toggle => {
+            let morph = morph.clamp(0.0, 1.0);
+            if morph < 1.0 {
+                let points = vec![
+                    Pos2::new(center.x - 4.5, center.y - 7.0),
+                    Pos2::new(center.x - 4.5, center.y + 7.0),
+                    Pos2::new(center.x + 7.0, center.y),
+                ];
+                painter.add(egui::Shape::convex_polygon(
+                    points,
+                    with_alpha(color, 1.0 - morph),
+                    Stroke::NONE,
+                ));
+            }
+            if morph > 0.0 {
+                for offset in [-3.0, 3.0] {
+                    let bar = Rect::from_center_size(
+                        Pos2::new(center.x + offset, center.y),
+                        Vec2::new(3.5, 14.0),
+                    );
+                    painter.rect_filled(bar, 1.0, with_alpha(color, morph));
+                }
+            }
+        }
+        Transport::Stop => {
+            let square = Rect::from_center_size(center, Vec2::splat(11.0));
+            painter.rect_filled(square, 2.0, color);
+        }
+        Transport::Previous | Transport::Next => {
+            let direction = if icon == Transport::Previous {
+                -1.0
+            } else {
+                1.0
+            };
+            let bar_x = center.x + direction * 7.0;
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(bar_x, center.y), Vec2::new(2.5, 13.0)),
+                1.0,
+                color,
+            );
+            let points = vec![
+                Pos2::new(center.x - direction * 6.0, center.y - 6.5),
+                Pos2::new(center.x - direction * 6.0, center.y + 6.5),
+                Pos2::new(center.x + direction * 3.0, center.y),
+            ];
+            painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+        }
+        Transport::Random => {
+            let dice = Rect::from_center_size(center, Vec2::splat(13.0));
+            painter.rect_stroke(dice, 3.0, Stroke::new(1.5_f32, color), StrokeKind::Inside);
+            for offset in [Vec2::new(-3.0, -3.0), Vec2::ZERO, Vec2::new(3.0, 3.0)] {
+                painter.circle_filled(center + offset, 1.2, color);
+            }
+        }
+    }
+}
+
+fn seek_bar(ui: &mut Ui, position: &mut f64, duration: f64, density: &[f32]) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), 34.0),
+        Sense::click_and_drag(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Slider,
+            duration > 0.0,
+            "Playback position",
+        )
+    });
+    let left = rect.left() + 5.0;
+    let width = (rect.width() - 10.0).max(1.0);
+    if let Some(pointer) = response.interact_pointer_pos() {
+        let fraction = ((pointer.x - left) / width).clamp(0.0, 1.0);
+        *position = f64::from(fraction) * duration;
+    }
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let painter = ui.painter_at(rect);
+    let rail = Rect::from_min_max(
+        Pos2::new(left, rect.bottom() - 7.0),
+        Pos2::new(left + width, rect.bottom() - 4.0),
+    );
+    painter.rect_filled(rail, 1.5, CONTROL);
+    let fraction = if duration > 0.0 {
+        (*position / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    if !density.is_empty() {
+        let step = width / density.len() as f32;
+        let bar_width = (step - 1.0).max(1.0);
+        for (index, value) in density.iter().enumerate() {
+            let x = left + index as f32 * step;
+            let height = 2.0 + value * 13.0;
+            let bar = Rect::from_min_max(
+                Pos2::new(x, rail.top() - height),
+                Pos2::new(x + bar_width, rail.top()),
+            );
+            let played = index as f32 / density.len() as f32 <= fraction;
+            painter.rect_filled(
+                bar,
+                1.0,
+                if played {
+                    with_alpha(BRAND, 0.42)
+                } else {
+                    with_alpha(OUTLINE, 0.28)
+                },
+            );
+        }
+    }
+    let x = left + width * fraction;
+    let played = Rect::from_min_max(rail.min, Pos2::new(x, rail.max.y));
+    painter.rect_filled(played, 2.0, BRAND);
+    if duration > 0.0 {
+        let radius = if response.hovered() { 4.5 } else { 4.0 };
+        painter.circle_filled(Pos2::new(x, rail.center().y), radius, ACCENT);
+    }
+    response
+}
+
+fn progress_line(ui: &mut Ui, value: f32, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, height / 2.0, CONTROL);
+    let filled = Rect::from_min_max(
+        rect.min,
+        Pos2::new(
+            rect.left() + rect.width() * value.clamp(0.0, 1.0),
+            rect.max.y,
+        ),
+    );
+    painter.rect_filled(filled, height / 2.0, BRAND);
 }
 
 fn primary(ui: &mut Ui, title: &str) -> egui::Response {
@@ -216,89 +470,20 @@ impl Desktop {
         let previous_schedule = schedule_settings(&self.settings);
         let previous_hotkeys = self.settings.hotkeys.clone();
         let previous_top = self.settings.always_on_top;
-        egui::TopBottomPanel::bottom("status")
-            .frame(panel(NAVIGATION, 8))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let color = if snapshot.waiting
-                        || snapshot.output_error.is_some()
-                        || snapshot.monitor_unavailable
-                    {
-                        WARNING
-                    } else if snapshot.playing() || snapshot.live {
-                        ACCENT
-                    } else {
-                        MUTED
-                    };
-                    ui.label(RichText::new(snapshot.status()).color(color).strong());
-                    ui.separator();
-                    if snapshot.mic_live {
-                        ui.label(RichText::new("Mic live").color(ACCENT));
-                        mic_meter(ui, snapshot.mic_peak, 48.0, 6.0);
-                        ui.separator();
-                    }
-                    let hint = if let Some(error) = snapshot.output_error {
-                        error.message()
-                    } else if snapshot.monitor_unavailable {
-                        "Monitor device unavailable. Choose another in Audio settings."
-                    } else if self.library.importing() {
-                        "Importing MIDI files…"
-                    } else if snapshot.waiting {
-                        win::OutputError::FocusLost.message()
-                    } else if let Some(error) = self.save_error.as_deref() {
-                        error
-                    } else {
-                        &self.hint
-                    };
-                    ui.add(egui::Label::new(RichText::new(hint).color(MUTED)).truncate());
-                });
-            });
-        egui::SidePanel::left("navigation")
-            .resizable(false)
-            .exact_width(142.0)
-            .frame(panel(NAVIGATION, 12))
-            .show(ctx, |ui| {
-                ui.label(RichText::new(APP).size(22.0).strong());
-                ui.add_space(7.0);
-                for page in [Page::Player, Page::Humanize, Page::Settings] {
-                    let selected = self.page == page;
-                    let button =
-                        egui::Button::new(RichText::new(page.title()).color(if selected {
-                            ACCENT
-                        } else {
-                            TEXT
-                        }))
-                        .selected(selected)
-                        .corner_radius(5)
-                        .stroke(Stroke::NONE);
-                    if ui.add_sized([ui.available_width(), 36.0], button).clicked() {
-                        self.show_page(page);
-                    }
-                }
-                ui.with_layout(egui::Layout::bottom_up(Align::Min), |ui| {
-                    ui.add_space(2.0);
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 32.0],
-                            egui::Button::new(if self.mini.is_some() {
-                                "Close mini player"
-                            } else {
-                                "Mini player"
-                            }),
-                        )
-                        .on_hover_text("Ctrl+M")
-                        .clicked()
-                    {
-                        self.toggle_mini();
-                    }
-                    ui.checkbox(&mut self.settings.always_on_top, "Always on top");
-                });
-            });
-
+        let dt = ctx.input(|input| input.stable_dt).clamp(0.0, 0.1);
+        if self.settings.animations {
+            if self.page_fade < 1.0 {
+                self.page_fade = (self.page_fade + dt * 9.0).min(1.0);
+                ctx.request_repaint();
+            }
+        } else {
+            self.page_fade = 1.0;
+        }
+        self.status_bar(ctx, snapshot);
+        self.navigation(ctx);
         if self.page == Page::Player {
             self.library_panel(ctx);
         }
-
         egui::CentralPanel::default()
             .frame(panel(BASE, 18))
             .show(ctx, |ui| {
@@ -307,6 +492,7 @@ impl Desktop {
                     settings_header(ui, &mut self.settings_tab);
                 }
                 let section = (self.page == Page::Settings).then(|| self.settings_tab.title());
+                ui.set_opacity(self.page_fade);
                 egui::ScrollArea::vertical()
                     .id_salt((self.page.title(), section))
                     .auto_shrink([false, false])
@@ -316,6 +502,7 @@ impl Desktop {
                         Page::Settings => self.preferences(ui, snapshot),
                     });
             });
+        self.toast_overlay(ctx);
         if output_settings(&self.settings) != previous_output {
             self.configure();
         }
@@ -339,6 +526,214 @@ impl Desktop {
         if ctx.output(|o| o.cursor_icon) == egui::CursorIcon::PointingHand {
             ctx.set_cursor_icon(egui::CursorIcon::Default);
         }
+    }
+
+    fn status_bar(&mut self, ctx: &egui::Context, snapshot: Snapshot) {
+        egui::TopBottomPanel::bottom("status")
+            .frame(panel(NAVIGATION, 8))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let playing = snapshot.playing() && !snapshot.waiting;
+                    let color = if snapshot.waiting
+                        || snapshot.output_error.is_some()
+                        || snapshot.monitor_unavailable
+                    {
+                        WARNING
+                    } else if playing || snapshot.live {
+                        ACCENT
+                    } else {
+                        MUTED
+                    };
+                    let pulse = if playing && self.settings.animations {
+                        let time = ui.input(|input| input.time);
+                        ((time * 3.2).sin() * 0.5 + 0.5) as f32
+                    } else {
+                        1.0
+                    };
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                    ui.painter().circle_filled(
+                        dot.center(),
+                        3.5,
+                        with_alpha(color, 0.35 + 0.65 * pulse),
+                    );
+                    if playing && self.settings.animations {
+                        ui.ctx().request_repaint_after(Duration::from_millis(80));
+                    }
+                    ui.label(RichText::new(snapshot.status()).color(color).strong());
+                    if snapshot.mic_live {
+                        ui.separator();
+                        ui.label(RichText::new("Mic").small().color(ACCENT));
+                        mic_meter(ui, snapshot.mic_peak, 42.0, 5.0);
+                    }
+                    ui.separator();
+                    let hint = if let Some(error) = snapshot.output_error {
+                        error.message()
+                    } else if snapshot.monitor_unavailable {
+                        "Monitor device unavailable. Choose another in Audio settings."
+                    } else if self.library.importing() {
+                        "Importing MIDI files…"
+                    } else if snapshot.waiting {
+                        win::OutputError::FocusLost.message()
+                    } else if let Some(error) = self.save_error.as_deref() {
+                        error
+                    } else {
+                        &self.hint
+                    };
+                    let width = (ui.available_width() - 196.0).max(60.0);
+                    ui.add_sized(
+                        [width, 18.0],
+                        egui::Label::new(RichText::new(hint).color(MUTED)).truncate(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .small_button("Panic")
+                            .on_hover_text("Stop and release every key (Ctrl+Shift+Space)")
+                            .clicked()
+                        {
+                            self.panic();
+                        }
+                        let output = match self.settings.output {
+                            Output::Keyboard => "Roblox keys",
+                            Output::Preview => "Preview",
+                            Output::Voice => "Voice chat",
+                        };
+                        chip(ui, output, MUTED);
+                    });
+                });
+            });
+    }
+
+    fn navigation(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("navigation")
+            .resizable(false)
+            .exact_width(142.0)
+            .frame(panel(NAVIGATION, 12))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (mark, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(mark.center(), Vec2::splat(7.0)),
+                        2.0,
+                        BRAND,
+                    );
+                    ui.label(RichText::new(APP).size(22.0).strong());
+                });
+                ui.label(RichText::new("MIDI player").small().color(MUTED));
+                ui.add_space(14.0);
+
+                let mut indicator = self.nav_bar_y;
+                for page in [Page::Player, Page::Humanize, Page::Settings] {
+                    let selected = self.page == page;
+                    let (rect, response) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+                    let hover = ctx.animate_bool_with_time(
+                        response.id.with("nav-hover"),
+                        response.hovered(),
+                        0.10,
+                    );
+                    if selected {
+                        indicator = rect.center().y;
+                    }
+                    if ui.is_rect_visible(rect) {
+                        if selected {
+                            ui.painter().rect_filled(rect, 5.0, SELECTION);
+                        } else if hover > 0.0 {
+                            ui.painter()
+                                .rect_filled(rect, 5.0, with_alpha(TEXT, 0.045 * hover));
+                        }
+                        ui.painter().text(
+                            Pos2::new(rect.left() + 14.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            page.title(),
+                            FontId::proportional(14.0),
+                            if selected {
+                                ACCENT
+                            } else if response.hovered() {
+                                TEXT
+                            } else {
+                                MUTED
+                            },
+                        );
+                    }
+                    if response.clicked() {
+                        self.show_page(page);
+                    }
+                }
+
+                if self.nav_bar_y <= 0.0 || !self.settings.animations {
+                    self.nav_bar_y = indicator;
+                } else {
+                    let dt = ctx.input(|input| input.stable_dt).clamp(0.0, 0.1);
+                    let rate = 1.0 - (-dt * 18.0).exp();
+                    self.nav_bar_y += (indicator - self.nav_bar_y) * rate;
+                    if (indicator - self.nav_bar_y).abs() > 0.25 {
+                        ctx.request_repaint();
+                    }
+                }
+                let bar = Rect::from_center_size(
+                    Pos2::new(ui.min_rect().left() - 8.0, self.nav_bar_y),
+                    Vec2::new(3.0, 18.0),
+                );
+                ui.painter().rect_filled(bar, 1.5, BRAND);
+
+                ui.with_layout(egui::Layout::bottom_up(Align::Min), |ui| {
+                    ui.add_space(2.0);
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 32.0],
+                            egui::Button::new(if self.mini.is_some() {
+                                "Close mini player"
+                            } else {
+                                "Mini player"
+                            }),
+                        )
+                        .on_hover_text("Ctrl+M")
+                        .clicked()
+                    {
+                        self.toggle_mini();
+                    }
+                    ui.checkbox(&mut self.settings.always_on_top, "Always on top");
+                });
+            });
+    }
+
+    fn toast_overlay(&mut self, ctx: &egui::Context) {
+        let Some((text, color, remaining)) = self.toast.as_ref().map(|toast| {
+            (
+                toast.text.clone(),
+                toast.kind.color(),
+                (toast.until - Instant::now()).as_secs_f32(),
+            )
+        }) else {
+            return;
+        };
+        if remaining <= 0.0 {
+            self.toast = None;
+            return;
+        }
+        let alpha = ((3.0 - remaining) / 0.12)
+            .min(remaining / 0.35)
+            .clamp(0.0, 1.0);
+        egui::Area::new(egui::Id::new("toast"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -46.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.set_opacity(alpha);
+                Frame::new()
+                    .fill(SURFACE)
+                    .stroke(Stroke::new(1.0_f32, SEPARATOR))
+                    .corner_radius(7)
+                    .inner_margin(Margin::symmetric(14, 9))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 3.5, color);
+                            ui.label(RichText::new(text).color(TEXT));
+                        });
+                    });
+            });
+        ctx.request_repaint_after(Duration::from_millis(50));
     }
 
     fn library_panel(&mut self, ctx: &egui::Context) {
@@ -544,31 +939,24 @@ impl Desktop {
                 }
             }
             if snapshot.state == State::Countdown {
-                ui.label(
-                    RichText::new(format!("Starting in {:.0}…", snapshot.countdown.ceil()))
-                        .color(ACCENT),
-                );
+                let total = f64::from(self.settings.countdown_seconds.max(1));
+                let progress = (1.0 - snapshot.countdown / total).clamp(0.0, 1.0) as f32;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Starting in {:.0}", snapshot.countdown.ceil()))
+                            .color(ACCENT)
+                            .strong(),
+                    );
+                    progress_line(ui, progress, 4.0);
+                });
             }
             let duration = snapshot.length;
             let mut position = self.seek_preview.unwrap_or(snapshot.position);
-            let scrub = ui
-                .scope(|ui| {
-                    ui.spacing_mut().slider_width = (ui.available_width() - 4.0).max(1.0);
-                    ui.spacing_mut().interact_size.y = 20.0;
-                    ui.visuals_mut().selection.bg_fill = BRAND;
-                    ui.add_enabled(
-                        duration > 0.0,
-                        egui::Slider::new(&mut position, 0.0..=duration.max(0.01))
-                            .show_value(false)
-                            .trailing_fill(true),
-                    )
-                    .on_hover_text("Playback position")
-                })
-                .inner;
+            let scrub = seek_bar(ui, &mut position, duration, &self.event_density);
             if scrub.dragged() {
                 self.seek_preview = Some(position);
             }
-            if scrub.drag_stopped() || (scrub.changed() && !scrub.dragged()) {
+            if scrub.drag_stopped() || scrub.clicked() {
                 self.engine.send(Command::Seek(position));
                 self.seek_preview = None;
             }
@@ -584,33 +972,64 @@ impl Desktop {
                 });
             });
 
-            ui.separator();
             ui.horizontal_wrapped(|ui| {
-                let has_events = !self.events.is_empty();
-                if ui
-                    .add_enabled_ui(has_events || snapshot.playing(), |ui| {
-                        primary(ui, if snapshot.playing() { "Pause" } else { "Play" })
-                    })
-                    .inner
-                    .clicked()
+                let playing = snapshot.playing();
+                let morph = if self.settings.animations {
+                    ui.ctx()
+                        .animate_bool_with_time(egui::Id::new("transport-morph"), playing, 0.16)
+                } else if playing {
+                    1.0
+                } else {
+                    0.0
+                };
+                if transport_button(
+                    ui,
+                    Transport::Toggle,
+                    if playing {
+                        "Pause (Space)"
+                    } else {
+                        "Play (Space)"
+                    },
+                    !self.events.is_empty() || playing,
+                    true,
+                    morph,
+                )
+                .clicked()
                 {
                     self.toggle_play(false);
                 }
-                if ui
-                    .add_enabled(
-                        snapshot.state != State::Stopped || snapshot.live,
-                        egui::Button::new("Stop"),
-                    )
-                    .clicked()
+                if transport_button(
+                    ui,
+                    Transport::Stop,
+                    "Stop",
+                    snapshot.state != State::Stopped || snapshot.live,
+                    false,
+                    0.0,
+                )
+                .clicked()
                 {
                     self.end_live_input();
                     self.engine.send(Command::Stop);
                 }
-                if ui.button("Previous").clicked() {
+                if transport_button(ui, Transport::Previous, "Previous song", true, false, 0.0)
+                    .clicked()
+                {
                     self.step(-1, snapshot.playing());
                 }
-                if ui.button("Next").clicked() {
+                if transport_button(ui, Transport::Next, "Next song", true, false, 0.0).clicked() {
                     self.step(1, snapshot.playing());
+                }
+                if transport_button(
+                    ui,
+                    Transport::Random,
+                    "Play a random song",
+                    !self.library.songs.is_empty(),
+                    false,
+                    0.0,
+                )
+                .clicked()
+                {
+                    self.random_song();
                 }
             });
             if compact {
@@ -670,7 +1089,10 @@ impl Desktop {
                     .truncate(),
                 );
             });
-            piano(ui, self.settings.playback_layout(), &snapshot.held);
+            let layout = self.settings.playback_layout();
+            let animate = self.settings.animations;
+            let dt = ui.ctx().input(|input| input.stable_dt).clamp(0.0, 0.1);
+            piano(ui, layout, &snapshot.held, &mut self.key_glow, animate, dt);
             if voice {
                 ui.checkbox(&mut self.settings.voice.live_keyboard, "Play with keyboard");
                 if self.settings.voice.live_keyboard {
@@ -884,8 +1306,19 @@ impl Desktop {
     }
 
     fn audio_settings(&mut self, ui: &mut Ui, snapshot: Snapshot) {
+        let test = {
+            let s = &mut self.settings;
+            audio_devices(ui, s, &mut self.voice_devices);
+            if s.output == Output::Voice {
+                voice_setup(ui, &self.voice_devices, self.cable_test.as_ref())
+            } else {
+                false
+            }
+        };
+        if test {
+            self.start_cable_test();
+        }
         let s = &mut self.settings;
-        audio_devices(ui, s, &mut self.voice_devices);
         if s.output == Output::Voice {
             voice_mixer(ui, &mut s.voice, snapshot);
         }
@@ -965,6 +1398,7 @@ impl Desktop {
         let mut mini = false;
         settings_card(ui, "Window and mini player", |ui| {
             setting_switch(ui, "Always on top", &mut s.always_on_top);
+            setting_switch(ui, "Interface animations", &mut s.animations);
             setting_switch(ui, "Stick to Roblox", &mut s.mini_snap_to_roblox);
             let mut opacity = s.mini_opacity * 100.0;
             slider(ui, &mut opacity, 40.0, 100.0, 5.0, "%", "Opacity");
@@ -1130,9 +1564,6 @@ fn voice_devices(
                 "Off",
                 monitors,
             );
-            if settings.destination.is_empty() && devices.cable().is_none() {
-                ui.hyperlink_to("Get VB-CABLE for voice chat", "https://vb-audio.com/Cable/");
-            }
         }
         Some(Err(error)) => {
             ui.label(RichText::new("Windows audio devices could not be listed.").color(WARNING))
@@ -1140,19 +1571,138 @@ fn voice_devices(
         }
         None => {}
     }
-    ui.add_space(3.0);
-    ui.label(
-        RichText::new("In Roblox, choose CABLE Output as the microphone for VB-CABLE.")
-            .small()
-            .color(MUTED),
-    );
     if settings.microphone.is_empty() {
+        ui.add_space(3.0);
         ui.label(
             RichText::new("Select your physical microphone above to speak or sing with piano.")
                 .small()
                 .color(ACCENT),
         );
     }
+}
+
+fn status_dot(ui: &mut Ui, ok: bool, label: &str) {
+    let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+    ui.painter()
+        .circle_filled(dot.center(), 3.5, if ok { ACCENT } else { WARNING });
+    ui.label(
+        RichText::new(label)
+            .small()
+            .color(if ok { TEXT } else { MUTED }),
+    );
+}
+
+fn voice_setup(
+    ui: &mut Ui,
+    devices: &Option<Result<crate::voice::Devices, String>>,
+    test: Option<&CableTest>,
+) -> bool {
+    let mut start = false;
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Voice Chat setup").size(16.0).strong());
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let running = matches!(test, Some(CableTest::Running(_)));
+                if ui
+                    .add_enabled_ui(!running, |ui| {
+                        primary(ui, if running { "Testing…" } else { "Test tone" })
+                    })
+                    .inner
+                    .on_hover_text("Send a short tone through VB-CABLE and listen for it")
+                    .clicked()
+                {
+                    start = true;
+                }
+            });
+        });
+        ui.separator();
+        ui.spacing_mut().item_spacing.y = 5.0;
+        let (send, receive) = match devices {
+            Some(Ok(devices)) => (devices.cable().is_some(), devices.cable_output),
+            Some(Err(_)) | None => (false, false),
+        };
+        let ready = send && receive;
+        ui.horizontal_wrapped(|ui| {
+            status_dot(ui, send, "CABLE Input");
+            ui.add_space(10.0);
+            status_dot(ui, receive, "CABLE Output");
+        });
+        ui.label(
+            RichText::new(if ready {
+                "VB-CABLE is ready. AztroMidi sends the piano to CABLE Input."
+            } else if send || receive {
+                "VB-CABLE is only half set up. Reinstall it, then restart Windows audio."
+            } else {
+                "VB-CABLE was not found. Install it, then restart AztroMidi."
+            })
+            .small()
+            .color(if ready { ACCENT } else { WARNING }),
+        );
+        for (index, text) in [
+            "AztroMidi plays the piano into CABLE Input.",
+            "In Roblox, set the microphone to CABLE Output.",
+            "Keep both levels below clipping in Windows sound settings.",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{}.", index + 1))
+                        .small()
+                        .color(ACCENT),
+                );
+                ui.label(RichText::new(text).small().color(MUTED));
+            });
+        }
+        match test {
+            Some(CableTest::Running(_)) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new("Sending a test tone through VB-CABLE…")
+                            .small()
+                            .color(MUTED),
+                    );
+                });
+            }
+            Some(CableTest::Done(Ok(peak))) if *peak > 0.01 => {
+                ui.label(
+                    RichText::new(format!(
+                        "Test tone received on CABLE Output (level {:.0}%).",
+                        (peak.sqrt() * 100.0).clamp(0.0, 100.0)
+                    ))
+                    .small()
+                    .color(ACCENT),
+                );
+            }
+            Some(CableTest::Done(Ok(_))) => {
+                ui.label(
+                    RichText::new(
+                        "The test tone was sent, but CABLE Output stayed silent. Check the Windows recording level.",
+                    )
+                    .small()
+                    .color(WARNING),
+                );
+            }
+            Some(CableTest::Done(Err(error))) => {
+                ui.label(RichText::new(error).small().color(WARNING));
+            }
+            None => {}
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("Open sound settings").clicked() {
+                win::open_sound_settings();
+            }
+            if !ready {
+                ui.hyperlink_to(
+                    RichText::new("Get VB-CABLE").small(),
+                    "https://vb-audio.com/Cable/",
+                );
+            }
+        });
+    });
+    start
 }
 
 fn voice_mixer(ui: &mut Ui, settings: &mut crate::settings::Voice, snapshot: Snapshot) {
@@ -1317,7 +1867,14 @@ fn schedule_settings(settings: &Settings) -> (Layout, Humanize, OutOfRange, Sust
     )
 }
 
-fn piano(ui: &mut Ui, layout: Layout, held: &[bool; 128]) {
+fn piano(
+    ui: &mut Ui,
+    layout: Layout,
+    held: &[bool; 128],
+    glow: &mut [f32; 128],
+    animate: bool,
+    dt: f32,
+) {
     let (first, last) = keys::range(layout);
     let whites = (first..=last).filter(|&n| !keys::is_black(n)).count();
     let (outer, _) =
@@ -1325,8 +1882,26 @@ fn piano(ui: &mut Ui, layout: Layout, held: &[bool; 128]) {
     if !ui.is_rect_visible(outer) {
         return;
     }
+    let mut moving = false;
+    let rate = 1.0 - (-dt * 26.0).exp();
+    for pitch in first..=last {
+        let target = f32::from(u8::from(held[pitch as usize]));
+        let value = &mut glow[pitch as usize];
+        if animate {
+            *value += (target - *value) * rate;
+            if (target - *value).abs() > 0.01 {
+                moving = true;
+            }
+        } else {
+            *value = target;
+        }
+    }
+    if moving {
+        ui.ctx().request_repaint();
+    }
     let painter = ui.painter_at(outer);
     let width = outer.width() / whites as f32;
+    let white = Color32::from_rgb(224, 228, 234);
     let mut column = 0;
     for pitch in first..=last {
         if keys::is_black(pitch) {
@@ -1340,11 +1915,7 @@ fn piano(ui: &mut Ui, layout: Layout, held: &[bool; 128]) {
         painter.rect(
             rect,
             1,
-            if held[pitch as usize] {
-                BRAND
-            } else {
-                Color32::from_rgb(224, 228, 234)
-            },
+            mix(white, BRAND, glow[pitch as usize]),
             Stroke::new(1.0_f32, NAVIGATION),
             StrokeKind::Inside,
         );
@@ -1372,7 +1943,8 @@ fn piano(ui: &mut Ui, layout: Layout, held: &[bool; 128]) {
             Pos2::new(x - width * 0.33, outer.top()),
             egui::vec2(width * 0.66, 54.0),
         );
-        painter.rect_filled(rect, 2, if held[pitch as usize] { BRAND } else { BASE });
+        let value = glow[pitch as usize];
+        painter.rect_filled(rect, 2, mix(BASE, BRAND, value));
         if width >= 12.0
             && let Some(key) = keys::lookup(pitch as u8)
         {
@@ -1381,7 +1953,7 @@ fn piano(ui: &mut Ui, layout: Layout, held: &[bool; 128]) {
                 Align2::CENTER_BOTTOM,
                 key.label as char,
                 FontId::monospace(9.0),
-                if held[pitch as usize] { BASE } else { TEXT },
+                mix(TEXT, BASE, value),
             );
         }
     }
@@ -1418,6 +1990,7 @@ mod settings_tests {
                 id: "mic".into(),
                 name: "Microphone (6- Rexus Xora-II Microphone USB Audio Device)".into(),
             }],
+            cable_output: true,
         }));
         let snapshot = Snapshot {
             mic_live: true,
@@ -1455,6 +2028,7 @@ mod settings_tests {
                     bounds[1] = ui.min_rect().right();
                     audio_devices(ui, &mut settings, &mut devices);
                     bounds[2] = ui.min_rect().right();
+                    assert!(!voice_setup(ui, &devices, None));
                     voice_mixer(ui, &mut settings.voice, snapshot);
                     bounds[3] = ui.min_rect().right();
                 });

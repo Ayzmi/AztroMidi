@@ -35,7 +35,7 @@ Keyboard playback waits when Roblox loses focus and resumes when you switch back
 Play a sampled acoustic grand piano through voice chat in experiences that support it.
 
 1. Install [VB-CABLE](https://vb-audio.com/Cable/) and choose **Voice Chat Piano** under **Output** in AztroMidi.
-2. In **Audio settings**, leave **Send audio to** on **Automatic (VB-CABLE)** or select **CABLE Input**. To preview this piano locally, select your headphones or speakers here.
+2. In **Audio settings**, leave **Send audio to** on **Automatic (VB-CABLE)** or select **CABLE Input**. The Voice Chat setup card shows whether both cable endpoints are present; press **Test tone** to check the loop. To preview this piano locally, select your headphones or speakers here.
 3. Select **CABLE Output** as the microphone in Roblox. Keep Roblox playback on your headphones or speakers.
 4. Choose your physical microphone in AztroMidi to talk or sing over the music during playback. Select **Off (piano only)** to send just the piano. **Mic live** shows when the mic is open, and **Mic signal** shows the incoming level in the Mixer.
 5. To hear the piano while sending it to Roblox, select your headphones or speakers under **Monitor piano on**. **Monitor level** controls your own listening volume.
@@ -80,7 +80,7 @@ The mini player shows progress, speed, and the next keys without taking focus aw
 | F6 | Toggle Humanize |
 | F7 | Toggle the mini player |
 
-Change global hotkeys in **Settings**. Inside AztroMidi, **Ctrl+O** opens MIDI files, **Ctrl+F** searches the library, and **Space** plays or pauses.
+Change global hotkeys in **Settings**. Inside AztroMidi, **Ctrl+O** opens MIDI files, **Ctrl+F** searches the library, **Ctrl+1/2/3** switch pages, **Ctrl+M** toggles the mini player, **Space** plays or pauses, and **Ctrl+Shift+Space** stops playback and releases every key.
 
 ## Build from source
 

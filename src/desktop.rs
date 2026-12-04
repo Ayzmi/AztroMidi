@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::HWND;
@@ -155,6 +156,24 @@ struct SongState {
     voice_transpose: i32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToastKind {
+    Info,
+    Good,
+    Warn,
+}
+
+struct Toast {
+    text: String,
+    kind: ToastKind,
+    until: Instant,
+}
+
+enum CableTest {
+    Running(Receiver<Result<f32, String>>),
+    Done(Result<f32, String>),
+}
+
 impl SongState {
     fn transpose(&self, output: Output) -> i32 {
         if output == Output::Voice {
@@ -199,6 +218,12 @@ struct Desktop {
     voice_devices: Option<Result<crate::voice::Devices, String>>,
     live_input: bool,
     live_keys: [Option<u8>; 128],
+    key_glow: [f32; 128],
+    page_fade: f32,
+    nav_bar_y: f32,
+    event_density: Vec<f32>,
+    toast: Option<Toast>,
+    cable_test: Option<CableTest>,
 }
 
 impl Desktop {
@@ -248,6 +273,12 @@ impl Desktop {
             voice_devices: None,
             live_input: false,
             live_keys: [None; 128],
+            key_glow: [0.0; 128],
+            page_fade: 1.0,
+            nav_bar_y: 0.0,
+            event_density: Vec::new(),
+            toast: None,
+            cable_test: None,
         };
         app.register_hotkeys();
         app.configure();
@@ -333,6 +364,7 @@ impl Desktop {
 
     fn update_import(&mut self) {
         if let Some(result) = self.library.imported() {
+            let count = result.paths.len();
             if let Some(first) = result.paths.first().cloned() {
                 self.library.add(result.paths);
                 self.visible_filter = None;
@@ -346,6 +378,15 @@ impl Desktop {
                 }
                 if let Some(error) = result.error {
                     self.hint = format!("Some files could not be imported: {error}");
+                    self.toast("Some files could not be imported.", ToastKind::Warn);
+                } else {
+                    self.toast(
+                        match count {
+                            1 => "Imported 1 song.".into(),
+                            count => format!("Imported {count} songs."),
+                        },
+                        ToastKind::Good,
+                    );
                 }
             } else {
                 self.hint = result
@@ -404,6 +445,7 @@ impl Desktop {
         self.settings.last_song = path.to_string_lossy().into_owned();
         self.generation += 1;
         self.finished = 0;
+        self.key_glow.fill(0.0);
         self.rebuild(false);
         self.set_loaded_hint();
         if start {
@@ -437,6 +479,7 @@ impl Desktop {
             &mut humanizer,
         )
         .into();
+        self.event_density = event_density(&self.events);
         self.engine.send(Command::Load {
             events: self.events.clone(),
             humanizer,
@@ -586,6 +629,30 @@ impl Desktop {
         self.hint = "No readable MIDI files match this view.".into();
     }
 
+    fn random_song(&mut self) {
+        self.refresh_visible_songs();
+        let playable: Vec<_> = self
+            .visible_songs
+            .iter()
+            .map(|index| &self.library.songs[*index])
+            .filter(|song| song.duration != library::SongDuration::Unreadable)
+            .map(|song| song.path.clone())
+            .collect();
+        if playable.is_empty() {
+            self.toast("No playable songs in this view.", ToastKind::Warn);
+            return;
+        }
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos() as usize;
+        let path = playable[seed % playable.len()].clone();
+        self.selected = Some(path.clone());
+        if self.load_song(&path, false) {
+            self.play(true);
+        }
+    }
+
     fn favorite(&mut self, path: &Path) {
         self.visible_filter = None;
         if library::favorite(&self.settings, path) {
@@ -621,8 +688,60 @@ impl Desktop {
         if page != Page::Player {
             self.end_live_input();
         }
+        if page != self.page {
+            self.page_fade = if self.settings.animations { 0.0 } else { 1.0 };
+        }
         self.page = page;
         self.settings.last_page = page.title().into();
+    }
+
+    fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            kind,
+            until: Instant::now() + Duration::from_secs(3),
+        });
+    }
+
+    fn start_cable_test(&mut self) {
+        if matches!(self.cable_test, Some(CableTest::Running(_))) {
+            return;
+        }
+        let (send, receive) = mpsc::channel();
+        let spawned = thread::Builder::new()
+            .name("VB-CABLE test".into())
+            .spawn(move || {
+                let _ = send.send(crate::voice::test_cable());
+            });
+        self.cable_test = Some(match spawned {
+            Ok(_) => CableTest::Running(receive),
+            Err(error) => CableTest::Done(Err(error.to_string())),
+        });
+    }
+
+    fn poll_cable_test(&mut self) {
+        let result = {
+            let Some(CableTest::Running(receiver)) = &self.cable_test else {
+                return;
+            };
+            match receiver.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    Err("The VB-CABLE test stopped unexpectedly.".into())
+                }
+            }
+        };
+        let (text, kind) = match &result {
+            Ok(peak) if *peak > 0.01 => ("VB-CABLE is routing audio.".into(), ToastKind::Good),
+            Ok(_) => (
+                "VB-CABLE is connected but silent. Check CABLE Output.".into(),
+                ToastKind::Warn,
+            ),
+            Err(error) => (error.clone(), ToastKind::Warn),
+        };
+        self.cable_test = Some(CableTest::Done(result));
+        self.toast(text, kind);
     }
 
     fn update_window_level(&self) {
@@ -710,6 +829,11 @@ impl Desktop {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::M)) {
             self.toggle_mini();
         }
+        if ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Space)
+        }) {
+            self.panic();
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::F)) {
             self.show_page(Page::Player);
             ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("library-search")));
@@ -757,6 +881,13 @@ impl Desktop {
             self.live_keys.fill(None);
             self.live_input = false;
         }
+    }
+
+    fn panic(&mut self) {
+        self.end_live_input();
+        self.engine.send(Command::Stop);
+        self.seek_preview = None;
+        self.toast("Stopped playback and released every key.", ToastKind::Info);
     }
 
     fn play_live_keys(&mut self, snapshot: Snapshot) {
@@ -914,6 +1045,10 @@ impl eframe::App for Desktop {
         self.shortcuts();
         self.update_import();
         self.library.update_durations();
+        self.poll_cable_test();
+        if matches!(self.cable_test, Some(CableTest::Running(_))) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         if let Some(at) = self.rebuild_at {
             if now >= at {
                 self.rebuild(true);
@@ -1021,4 +1156,24 @@ fn auto_transpose(song: &SongState, settings: &Settings) -> i32 {
 fn format_time(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
     format!("{}:{:02}", total / 60, total % 60)
+}
+
+fn event_density(events: &[Event]) -> Vec<f32> {
+    const BINS: usize = 160;
+    let mut density = vec![0.0; BINS];
+    let length = events.last().map_or(0.0, |event| event.time);
+    if length <= 0.0 {
+        return density;
+    }
+    for event in events {
+        if event.action == schedule::Action::Press {
+            let bin = ((event.time / length) * (BINS - 1) as f64).round() as usize;
+            density[bin.min(BINS - 1)] += 1.0;
+        }
+    }
+    let peak = density.iter().copied().fold(0.0, f32::max).max(1.0);
+    for value in &mut density {
+        *value = (*value / peak).sqrt();
+    }
+    density
 }

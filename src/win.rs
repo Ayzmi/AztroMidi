@@ -296,6 +296,12 @@ pub fn style_window(hwnd: HWND) {
     }
 }
 
+pub fn open_sound_settings() {
+    let _ = std::process::Command::new("control.exe")
+        .arg("mmsys.cpl,,1")
+        .spawn();
+}
+
 pub fn restore_window(hwnd: HWND) {
     if !hwnd.is_null() {
         unsafe {
