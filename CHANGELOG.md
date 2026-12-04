@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-04
+
 ### Added
 - Longest key press control in Audio settings, limited to 120-4000 ms.
 
