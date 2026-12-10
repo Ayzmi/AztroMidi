@@ -1,6 +1,6 @@
 use super::*;
 use crate::appearance::*;
-use crate::settings::{DropAction, Humanize, Layout, OutOfRange, Sustain};
+use crate::settings::{DropAction, Humanize, Layout, LibrarySort, OutOfRange, Sustain};
 use egui::{
     Align, Align2, Color32, FontData, FontFamily, FontId, Frame, Margin, Pos2, Rect, RichText,
     Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -268,7 +268,13 @@ fn paint_transport(
     }
 }
 
-fn seek_bar(ui: &mut Ui, position: &mut f64, duration: f64, density: &[f32]) -> egui::Response {
+fn seek_bar(
+    ui: &mut Ui,
+    position: &mut f64,
+    duration: f64,
+    density: &[f32],
+    region: Option<(f64, f64)>,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), 34.0),
         Sense::click_and_drag(),
@@ -290,6 +296,20 @@ fn seek_bar(ui: &mut Ui, position: &mut f64, duration: f64, density: &[f32]) -> 
         return response;
     }
     let painter = ui.painter_at(rect);
+    if let Some((start, end)) = region
+        && duration > 0.0
+    {
+        let a = (start / duration).clamp(0.0, 1.0) as f32;
+        let b = (end / duration).clamp(0.0, 1.0) as f32;
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(left + width * a, rect.top() + 5.0),
+                Pos2::new(left + width * b, rect.bottom() - 3.0),
+            ),
+            2.0,
+            with_alpha(ACCENT, 0.16),
+        );
+    }
     let rail = Rect::from_min_max(
         Pos2::new(left, rect.bottom() - 7.0),
         Pos2::new(left + width, rect.bottom() - 4.0),
@@ -787,7 +807,33 @@ impl Desktop {
 
                 self.refresh_visible_songs();
                 let count = self.visible_songs.len();
-                ui.label(RichText::new(format!("{count} songs")).small().color(MUTED));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{count} songs")).small().color(MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        let mut sort = self.settings.library_sort;
+                        egui::ComboBox::from_id_salt("library-sort")
+                            .width(96.0)
+                            .selected_text(match sort {
+                                LibrarySort::Name => "Name",
+                                LibrarySort::Duration => "Duration",
+                                LibrarySort::Recent => "Newest",
+                            })
+                            .show_ui(ui, |ui| {
+                                for (value, label) in [
+                                    (LibrarySort::Name, "Name"),
+                                    (LibrarySort::Duration, "Duration"),
+                                    (LibrarySort::Recent, "Newest first"),
+                                ] {
+                                    ui.selectable_value(&mut sort, value, label);
+                                }
+                            });
+                        if sort != self.settings.library_sort {
+                            self.settings.library_sort = sort;
+                            self.library.set_sort(sort);
+                            self.refresh_visible_songs();
+                        }
+                    });
+                });
                 ui.separator();
                 if count == 0 {
                     ui.label(
@@ -952,7 +998,8 @@ impl Desktop {
             }
             let duration = snapshot.length;
             let mut position = self.seek_preview.unwrap_or(snapshot.position);
-            let scrub = seek_bar(ui, &mut position, duration, &self.event_density);
+            let region = self.loop_a.zip(self.loop_b);
+            let scrub = seek_bar(ui, &mut position, duration, &self.event_density, region);
             if scrub.dragged() {
                 self.seek_preview = Some(position);
             }
@@ -970,6 +1017,38 @@ impl Desktop {
                             .color(MUTED),
                     );
                 });
+            });
+            ui.horizontal(|ui| {
+                let muted = region.is_none();
+                ui.label(
+                    RichText::new(match region {
+                        Some((a, b)) => {
+                            format!("Loop {} – {}", format_time(a.min(b)), format_time(a.max(b)))
+                        }
+                        None => "Loop A–B".into(),
+                    })
+                    .small()
+                    .color(if muted { MUTED } else { ACCENT }),
+                );
+                if ui
+                    .small_button("A")
+                    .on_hover_text("Mark loop start at the playhead")
+                    .clicked()
+                {
+                    self.loop_a = Some(position);
+                    self.sync_loop();
+                }
+                if ui
+                    .small_button("B")
+                    .on_hover_text("Mark loop end at the playhead")
+                    .clicked()
+                {
+                    self.loop_b = Some(position);
+                    self.sync_loop();
+                }
+                if !muted && ui.small_button("Clear").clicked() {
+                    self.clear_loop();
+                }
             });
 
             ui.horizontal_wrapped(|ui| {
@@ -1428,6 +1507,7 @@ impl Desktop {
                 "Next song",
                 "Toggle humanize",
                 "Toggle mini player",
+                "Panic stop",
             ]) {
                 setting_row(ui, label, |ui| {
                     egui::ComboBox::from_id_salt("hotkey")

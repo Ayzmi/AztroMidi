@@ -34,6 +34,7 @@ pub enum Action {
     Snap,
     Expand,
     Moved(f64, f64),
+    Seek(f64),
 }
 
 #[derive(PartialEq)]
@@ -64,6 +65,7 @@ struct State {
     hover: Cell<Option<usize>>,
     pressed: Cell<Option<usize>>,
     tracking: Cell<bool>,
+    scrub: Cell<bool>,
     opacity: Cell<u8>,
 }
 
@@ -87,6 +89,7 @@ impl Mini {
             hover: Cell::new(None),
             pressed: Cell::new(None),
             tracking: Cell::new(false),
+            scrub: Cell::new(false),
             opacity: Cell::new(0),
         });
         let hwnd = unsafe {
@@ -313,7 +316,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
                     0
                 }
                 WM_MOUSEMOVE => {
-                    if let Some((start, corner)) = state.drag.get() {
+                    if state.scrub.get() {
+                        let (x, _) = mouse(hwnd, lparam);
+                        state.notify(Action::Seek(progress_at(x)));
+                    } else if let Some((start, corner)) = state.drag.get() {
                         let mut now = POINT { x: 0, y: 0 };
                         GetCursorPos(&mut now);
                         SetWindowPos(
@@ -352,6 +358,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
                 }
                 WM_LBUTTONDOWN => {
                     let (x, y) = mouse(hwnd, lparam);
+                    if (84..=100).contains(&y) && (8..=292).contains(&x) {
+                        state.scrub.set(true);
+                        state.notify(Action::Seek(progress_at(x)));
+                        SetCapture(hwnd);
+                        return 0;
+                    }
                     let hit = button_at(x, y);
                     state.pressed.set(hit);
                     state.clicked.set(hit);
@@ -374,6 +386,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
                     0
                 }
                 WM_LBUTTONUP => {
+                    if state.scrub.take() {
+                        ReleaseCapture();
+                        let (x, _) = mouse(hwnd, lparam);
+                        state.notify(Action::Seek(progress_at(x)));
+                        return 0;
+                    }
                     let clicked = state.clicked.take();
                     let drag = state.drag.take();
                     state.pressed.set(None);
@@ -397,6 +415,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
                     0
                 }
                 WM_CAPTURECHANGED => {
+                    state.scrub.set(false);
                     state.drag.set(None);
                     state.clicked.set(None);
                     state.pressed.set(None);
@@ -416,6 +435,10 @@ fn mouse(hwnd: HWND, lparam: isize) -> (i32, i32) {
         (f64::from(lparam as i16) / scale) as i32,
         (f64::from((lparam >> 16) as i16) / scale) as i32,
     )
+}
+
+fn progress_at(x: i32) -> f64 {
+    ((f64::from(x) - 12.0) / 276.0).clamp(0.0, 1.0)
 }
 
 fn paint(hwnd: HWND, state: &State) {

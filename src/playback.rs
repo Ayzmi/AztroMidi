@@ -100,6 +100,7 @@ pub enum Command {
     Pause,
     Stop,
     Seek(f64),
+    Loop(Option<(f64, f64)>),
     LiveKey {
         pitch: u8,
         down: bool,
@@ -242,6 +243,7 @@ struct Player {
     last_tick: Instant,
     start_at: Option<Instant>,
     live_until: Option<Instant>,
+    loop_region: Option<(f64, f64)>,
 }
 
 impl Player {
@@ -261,6 +263,7 @@ impl Player {
             last_tick: Instant::now(),
             start_at: None,
             live_until: None,
+            loop_region: None,
         }
     }
 
@@ -388,6 +391,7 @@ impl Player {
                 if !preserve_position {
                     self.snapshot.finished = 0;
                     self.snapshot.output_error = None;
+                    self.loop_region = None;
                 }
                 self.seek(position);
             }
@@ -430,7 +434,7 @@ impl Player {
                 self.end_live(device);
                 self.snapshot.output_error = None;
                 if self.snapshot.index >= self.events.len() {
-                    self.seek(0.0);
+                    self.seek(self.loop_region.map_or(0.0, |(start, _)| start));
                 }
                 self.last_tick = Instant::now();
                 self.rebuild_pedals();
@@ -464,6 +468,18 @@ impl Player {
             Command::Seek(position) => {
                 self.clear(device);
                 self.seek(position);
+            }
+            Command::Loop(region) => {
+                self.loop_region = region.and_then(|(start, end)| {
+                    let (start, end) = if start <= end {
+                        (start, end)
+                    } else {
+                        (end, start)
+                    };
+                    let start = start.clamp(0.0, self.snapshot.length);
+                    let end = end.clamp(0.0, self.snapshot.length);
+                    (end - start > 0.1).then_some((start, end))
+                });
             }
             Command::LiveKey { pitch, down } => self.live_key(pitch, down, device),
             Command::EndLive => self.end_live(device),
@@ -530,6 +546,13 @@ impl Player {
         } else {
             self.snapshot.position =
                 (self.snapshot.position + dt * factor).min(self.snapshot.length);
+        }
+        if let Some((start, end)) = self.loop_region
+            && self.snapshot.position >= end
+        {
+            self.clear(device);
+            self.seek(start);
+            return Some((Duration::ZERO, false));
         }
         while let Some(event) = self.events.get(self.snapshot.index).copied() {
             if event.time > self.snapshot.position {
@@ -631,6 +654,8 @@ impl Player {
 }
 
 fn run(receiver: Receiver<Command>, shared: Arc<Mutex<Snapshot>>, ctx: egui::Context) {
+    // Keep the audio pump on schedule when Roblox has focus.
+    let _audio = win::AudioThread::new();
     let mut player = Player::new();
     let mut device = win::Outputs::new();
     let mut timer = None;
@@ -870,6 +895,55 @@ mod tests {
         player.command(Command::Pause, &mut recorder);
         assert_eq!(recorder.resets, 1);
         assert_eq!(player.snapshot.state, State::Paused);
+    }
+
+    #[test]
+    fn loop_region_wraps_back_before_the_song_ends() {
+        let mut player = Player::new();
+        let mut recorder = Recorder::default();
+        player.events = Arc::new([
+            Event {
+                time: 0.0,
+                action: Action::Press,
+                pitch: 60,
+                velocity: 90,
+                id: 0,
+            },
+            Event {
+                time: 2.0,
+                action: Action::Release,
+                pitch: 60,
+                velocity: 0,
+                id: 0,
+            },
+            Event {
+                time: 3.0,
+                action: Action::Press,
+                pitch: 64,
+                velocity: 90,
+                id: 1,
+            },
+        ]);
+        player.snapshot.length = 4.0;
+        player.command(
+            Command::Configure {
+                output: Output::Preview,
+                speed: 1.0,
+                velocity: false,
+                voice: Voice::default(),
+            },
+            &mut recorder,
+        );
+        player.command(Command::Loop(Some((1.0, 2.0))), &mut recorder);
+        player.command(Command::Play(0.0), &mut recorder);
+        let start = player.last_tick;
+        player.tick(start + Duration::from_secs(3), &mut recorder);
+        assert_eq!(player.snapshot.position, 1.0);
+        assert_eq!(player.snapshot.finished, 0);
+        assert_eq!(player.snapshot.state, State::Playing);
+        player.tick(start + Duration::from_secs(4), &mut recorder);
+        assert_eq!(player.snapshot.position, 1.0);
+        assert_eq!(player.snapshot.finished, 0);
     }
 
     #[test]

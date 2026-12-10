@@ -34,6 +34,14 @@ pub enum Output {
     Voice,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub enum LibrarySort {
+    #[default]
+    Name,
+    Duration,
+    Recent,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Voice {
@@ -110,6 +118,7 @@ pub struct Hotkeys {
     pub next_song: String,
     pub toggle_humanize: String,
     pub toggle_mini: String,
+    pub panic: String,
 }
 
 impl Default for Hotkeys {
@@ -122,12 +131,13 @@ impl Default for Hotkeys {
             next_song: "F5".into(),
             toggle_humanize: "F6".into(),
             toggle_mini: "F7".into(),
+            panic: "F8".into(),
         }
     }
 }
 
 impl Hotkeys {
-    pub fn bindings(&self) -> [&str; 7] {
+    pub fn bindings(&self) -> [&str; 8] {
         [
             &self.play_pause,
             &self.stop,
@@ -136,10 +146,11 @@ impl Hotkeys {
             &self.next_song,
             &self.toggle_humanize,
             &self.toggle_mini,
+            &self.panic,
         ]
     }
 
-    pub fn bindings_mut(&mut self) -> [&mut String; 7] {
+    pub fn bindings_mut(&mut self) -> [&mut String; 8] {
         [
             &mut self.play_pause,
             &mut self.stop,
@@ -148,6 +159,7 @@ impl Hotkeys {
             &mut self.next_song,
             &mut self.toggle_humanize,
             &mut self.toggle_mini,
+            &mut self.panic,
         ]
     }
 }
@@ -156,6 +168,7 @@ impl Hotkeys {
 #[serde(default, rename_all = "PascalCase")]
 pub struct Settings {
     pub library_folder: String,
+    pub library_sort: LibrarySort,
     pub layout: Layout,
     pub out_of_range: OutOfRange,
     pub sustain: Sustain,
@@ -194,6 +207,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             library_folder: String::new(),
+            library_sort: LibrarySort::default(),
             layout: Layout::default(),
             out_of_range: OutOfRange::default(),
             sustain: Sustain::default(),
@@ -248,6 +262,7 @@ impl Settings {
             ("Sustain", &["Off", "FollowPedal"]),
             ("Output", &["Keyboard", "Background", "Preview", "Voice"]),
             ("DropAction", &["Move", "Copy", "ListOnly"]),
+            ("LibrarySort", &["Name", "Duration", "Recent"]),
         ] {
             if let Some(value) = saved.get_mut(key) {
                 let variant = value

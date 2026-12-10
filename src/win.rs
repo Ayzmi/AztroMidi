@@ -184,9 +184,9 @@ impl Native {
         })
     }
 
-    pub fn register_hotkeys(&self, bindings: [&str; 7]) -> Vec<String> {
+    pub fn register_hotkeys(&self, bindings: [&str; 8]) -> Vec<String> {
         let mut failed = Vec::new();
-        for id in 0..7 {
+        for id in 0..8 {
             unsafe {
                 UnregisterHotKey(self.window, id);
             }
@@ -222,7 +222,7 @@ impl Native {
 impl Drop for Native {
     fn drop(&mut self) {
         unsafe {
-            for id in 0..7 {
+            for id in 0..8 {
                 UnregisterHotKey(self.window, id);
             }
             DestroyWindow(self.window);
@@ -446,6 +446,52 @@ pub fn roblox_rect() -> Option<(HWND, RECT)> {
         rect.top += origin.y;
         rect.bottom += origin.y;
         Some((hwnd, rect))
+    }
+}
+
+/// Opts the process out of Windows power throttling. Background timers can be
+/// stretched past the audio queue when another window, such as Roblox, has focus.
+pub fn keep_audio_responsive() {
+    unsafe {
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+                | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            StateMask: 0,
+        };
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&state as *const PROCESS_POWER_THROTTLING_STATE).cast(),
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+    }
+}
+
+/// Registers the mixer thread with MMCSS so Windows keeps its cadence while a
+/// game is using the CPU. Falls back to a higher thread priority.
+pub struct AudioThread(isize);
+
+impl AudioThread {
+    pub fn new() -> Self {
+        let mut index = 0;
+        let name = wide("Pro Audio");
+        let handle = unsafe { AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index) };
+        if handle.is_null() {
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+            Self(0)
+        } else {
+            unsafe { AvSetMmThreadPriority(handle, AVRT_PRIORITY_HIGH) };
+            Self(handle as isize)
+        }
+    }
+}
+
+impl Drop for AudioThread {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe { AvRevertMmThreadCharacteristics(self.0 as HANDLE) };
+        }
     }
 }
 

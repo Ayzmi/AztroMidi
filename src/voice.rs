@@ -29,7 +29,8 @@ use windows::{
     core::{GUID, HSTRING, PWSTR, Result},
 };
 
-const QUEUED_FRAMES: u32 = RATE * 16 / 1000;
+// A slightly deeper queue rides out CPU spikes without noticeable key delay.
+const QUEUED_FRAMES: u32 = RATE * 24 / 1000;
 const RELEASE_TAIL: Duration = Duration::from_millis(850);
 
 pub struct Endpoint {
@@ -538,7 +539,7 @@ impl Monitor {
         }
         Ok(Self {
             output: RenderStream::open(&device)?,
-            queue: SampleQueue::new(RATE, 14),
+            queue: SampleQueue::new(RATE, 20),
             limit: 1.0,
         })
     }

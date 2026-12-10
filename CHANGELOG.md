@@ -8,7 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Added
 - Voice Chat setup card that checks CABLE Input and CABLE Output, explains the Roblox routing, and
   sends a test tone through VB-CABLE with a measured level.
-- Panic button and Ctrl+Shift+Space shortcut that stop playback and release every held key.
+- Panic button and Ctrl+Shift+Space shortcut that stop playback and release every held key, plus a
+  configurable global panic hotkey (F8 by default).
+- A–B practice loop: mark two points on the seek bar, see the region highlighted, and repeat it
+  until you clear it.
+- Library sorting by name, duration or newest first.
+- Seek by clicking or dragging the progress bar in the mini player.
 - Random song button in the transport.
 - Interface animations switch in Settings > Library & window.
 - Note density behind the seek bar, a countdown progress line, and short toasts for actions.
@@ -19,6 +24,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Redesign the mini player with rounded panels, icon buttons, hover and pressed states, a cleaner
   progress bar, and a next-notes strip.
 - Show VB-CABLE status and Windows sound settings shortcuts only when Voice Chat Piano is selected.
+
+### Fixed
+- Keep Voice Chat Piano smooth when another window has focus by protecting the mixer thread from
+  background power throttling and giving the audio queue more headroom.
 
 ## [1.6.0] - 2026-12-04
 

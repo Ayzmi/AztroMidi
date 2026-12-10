@@ -1,5 +1,5 @@
 use crate::midi::Midi;
-use crate::settings::{DropAction, Settings};
+use crate::settings::{DropAction, LibrarySort, Settings};
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -7,7 +7,7 @@ use std::io;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,6 +22,7 @@ pub struct Song {
     pub title: String,
     pub folder: String,
     pub duration: SongDuration,
+    modified: Option<SystemTime>,
     filter: String,
 }
 
@@ -40,11 +41,15 @@ impl Song {
                 |dir| dir.to_string_lossy().into_owned(),
             );
         let filter = format!("{title}\n{folder}").to_lowercase();
+        let modified = fs::metadata(&path)
+            .and_then(|metadata| metadata.modified())
+            .ok();
         Self {
             path,
             title,
             folder,
             duration: SongDuration::Pending,
+            modified,
             filter,
         }
     }
@@ -59,6 +64,7 @@ pub struct Library {
     pub songs: Vec<Song>,
     // Bumped on every reorder or removal so cached row indexes can be dropped.
     revision: u64,
+    sort: LibrarySort,
     extras: Vec<PathBuf>,
     durations: Option<Receiver<(PathBuf, SongDuration)>>,
     imports: Option<Receiver<ImportResult>>,
@@ -70,9 +76,18 @@ impl Library {
             root,
             songs: Vec::new(),
             revision: 0,
+            sort: LibrarySort::default(),
             extras: Vec::new(),
             durations: None,
             imports: None,
+        }
+    }
+
+    pub fn set_sort(&mut self, sort: LibrarySort) {
+        if self.sort != sort {
+            self.sort = sort;
+            self.sort_songs();
+            self.revision = self.revision.wrapping_add(1);
         }
     }
 
@@ -121,10 +136,19 @@ impl Library {
     // The library is always kept sorted so callers can index it directly.
     // Anything that reorders or removes rows must bump the revision.
     fn sort_songs(&mut self) {
-        self.songs.sort_unstable_by(|left, right| {
-            left.filter
+        let sort = self.sort;
+        self.songs.sort_unstable_by(|left, right| match sort {
+            LibrarySort::Name => left
+                .filter
                 .cmp(&right.filter)
-                .then(left.path.cmp(&right.path))
+                .then(left.path.cmp(&right.path)),
+            LibrarySort::Duration => duration_key(left.duration)
+                .total_cmp(&duration_key(right.duration))
+                .then(left.filter.cmp(&right.filter)),
+            LibrarySort::Recent => right
+                .modified
+                .cmp(&left.modified)
+                .then(left.filter.cmp(&right.filter)),
         });
     }
 
@@ -189,6 +213,10 @@ impl Library {
                 if let Some(&length) = completed.get(&song.path) {
                     song.duration = length;
                 }
+            }
+            if self.sort == LibrarySort::Duration {
+                self.sort_songs();
+                self.revision = self.revision.wrapping_add(1);
             }
         }
     }
@@ -267,6 +295,13 @@ pub fn same(a: &Path, b: &Path) -> bool {
 
 fn path_key(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
+}
+
+fn duration_key(duration: SongDuration) -> f64 {
+    match duration {
+        SongDuration::Known(value) => value,
+        _ => f64::INFINITY,
+    }
 }
 
 pub fn favorite(settings: &Settings, path: &Path) -> bool {

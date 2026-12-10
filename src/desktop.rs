@@ -82,6 +82,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
     let Some(instance) = win::Instance::acquire(&args)? else {
         return Ok(());
     };
+    win::keep_audio_responsive();
     let exe = std::env::current_exe()?;
     let dir = exe.parent().unwrap_or(&current);
     let data_dir = settings::storage(dir);
@@ -211,6 +212,8 @@ struct Desktop {
     mini: Option<mini::Mini>,
     mini_update_at: Instant,
     seek_preview: Option<f64>,
+    loop_a: Option<f64>,
+    loop_b: Option<f64>,
     save_at: Option<Instant>,
     save_worker: Option<JoinHandle<(Settings, std::io::Result<()>)>>,
     save_error: Option<String>,
@@ -237,7 +240,8 @@ impl Desktop {
     ) -> std::io::Result<Self> {
         let saved = settings.clone();
         let page = Page::parse(&settings.last_page);
-        let library = Library::new(library_folder(&settings, &fallback_songs));
+        let mut library = Library::new(library_folder(&settings, &fallback_songs));
+        library.set_sort(settings.library_sort);
         let engine = Engine::spawn(ctx.clone())?;
         let mut app = Self {
             ctx,
@@ -266,6 +270,8 @@ impl Desktop {
             mini: None,
             mini_update_at: Instant::now(),
             seek_preview: None,
+            loop_a: None,
+            loop_b: None,
             save_at: None,
             save_worker: None,
             save_error: None,
@@ -442,6 +448,7 @@ impl Desktop {
         self.song = Some(song);
         self.selected = Some(path.to_path_buf());
         self.seek_preview = None;
+        self.clear_loop();
         self.settings.last_song = path.to_string_lossy().into_owned();
         self.generation += 1;
         self.finished = 0;
@@ -789,6 +796,7 @@ impl Desktop {
                         self.rebuild(true);
                     }
                     6 => self.toggle_mini(),
+                    7 => self.panic(),
                     _ => {}
                 },
                 Message::Mini(action) => match action {
@@ -806,6 +814,10 @@ impl Desktop {
                         self.settings.mini_snap_to_roblox = false;
                         self.settings.mini_left = Some(x);
                         self.settings.mini_top = Some(y);
+                    }
+                    mini::Action::Seek(fraction) => {
+                        let length = self.snapshot().length;
+                        self.engine.send(Command::Seek(fraction * length));
                     }
                 },
             }
@@ -888,6 +900,20 @@ impl Desktop {
         self.engine.send(Command::Stop);
         self.seek_preview = None;
         self.toast("Stopped playback and released every key.", ToastKind::Info);
+    }
+
+    fn clear_loop(&mut self) {
+        self.loop_a = None;
+        self.loop_b = None;
+        self.engine.send(Command::Loop(None));
+    }
+
+    fn sync_loop(&mut self) {
+        let region = self
+            .loop_a
+            .zip(self.loop_b)
+            .map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
+        self.engine.send(Command::Loop(region));
     }
 
     fn play_live_keys(&mut self, snapshot: Snapshot) {

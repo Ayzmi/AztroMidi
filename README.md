@@ -52,7 +52,8 @@ The acoustic piano uses [Salamander Grand Piano V3](https://github.com/sfzinstru
 - Play on the standard **61-key layout** or the **88-key layout** on pianos that support the Ctrl extension.
 - Follow MIDI tempo changes, adjust speed from 0.25× to 2×, and transpose notes to fit the keyboard.
 - Solo or mute tracks, follow the sustain pedal, and use velocity keys on supported pianos.
-- Search your library, keep favorites, and loop a song or continue to the next one.
+- Search your library, keep favorites, sort by name, duration or newest, and loop a song or continue to the next one.
+- Mark an A–B region on the seek bar to practise a passage. The loop wraps back to A and keeps the pedal state clean.
 - See which keys are playing and which notes are coming up. Selecting another song during playback keeps the current song going until you double-click or press **Enter**.
 
 AztroMidi looks for a `songs` folder beside the executable by default and saves portable preferences in `settings.json`.
@@ -65,7 +66,7 @@ Start with a preset or adjust timing, chord roll, tempo drift, note length, velo
 
 ## Mini player
 
-The mini player shows progress, speed, and the next keys without taking focus away from the game. Snap it to the top-right of the Roblox window or drag it where you want it.
+The mini player shows progress, speed, and the next keys without taking focus away from the game. Snap it to the top-right of the Roblox window or drag it where you want it. Click or drag the progress bar to seek.
 
 <img src="docs/images/mini-player.png" width="300" alt="AztroMidi mini player with transport controls and upcoming keys">
 
@@ -79,6 +80,7 @@ The mini player shows progress, speed, and the next keys without taking focus aw
 | F5 | Next song |
 | F6 | Toggle Humanize |
 | F7 | Toggle the mini player |
+| F8 | Panic: stop playback and release every key |
 
 Change global hotkeys in **Settings**. Inside AztroMidi, **Ctrl+O** opens MIDI files, **Ctrl+F** searches the library, **Ctrl+1/2/3** switch pages, **Ctrl+M** toggles the mini player, **Space** plays or pauses, and **Ctrl+Shift+Space** stops playback and releases every key.
 
