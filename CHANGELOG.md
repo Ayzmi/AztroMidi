@@ -5,18 +5,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-11
+
 ### Added
 - Voice Chat setup card that checks CABLE Input and CABLE Output, explains the Roblox routing, and
   sends a test tone through VB-CABLE with a measured level.
 - Panic button and Ctrl+Shift+Space shortcut that stop playback and release every held key, plus a
   configurable global panic hotkey (F8 by default).
-- A–B practice loop: mark two points on the seek bar, see the region highlighted, and repeat it
+- A-B practice loop: mark two points on the seek bar, see the region highlighted, and repeat it
   until you clear it.
 - Library sorting by name, duration or newest first.
 - Seek by clicking or dragging the progress bar in the mini player.
 - Random song button in the transport.
 - Interface animations switch in Settings > Library & window.
 - Note density behind the seek bar, a countdown progress line, and short toasts for actions.
+- Per-song speed and transpose memory, with a "Remember per song" switch and a way to forget the
+  saved values.
+- Start with Windows switch for the current copy of the app.
+- Song finder page: search MuseScore in the browser, paste a score link, copy it and open nanoMIDI,
+  then import the finished MIDI download into the library automatically.
 
 ### Changed
 - Polish the main window with a sliding navigation marker, icon transport buttons with a play/pause
@@ -24,10 +31,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Redesign the mini player with rounded panels, icon buttons, hover and pressed states, a cleaner
   progress bar, and a next-notes strip.
 - Show VB-CABLE status and Windows sound settings shortcuts only when Voice Chat Piano is selected.
+- Stop now lifts the keys over a held pedal and lets the last chord ring before the dampers fall,
+  instead of cutting the sound short. The mini player also shows the A-B region.
 
 ### Fixed
 - Keep Voice Chat Piano smooth when another window has focus by protecting the mixer thread from
   background power throttling and giving the audio queue more headroom.
+- Seek and loop wraps lift only the keys, so the pedal keeps its ring and is not left stuck down.
 
 ## [1.6.0] - 2026-12-04
 

@@ -47,6 +47,7 @@ pub struct View {
     pub speed: String,
     pub next: String,
     pub progress: f64,
+    pub loop_region: Option<(f32, f32)>,
     pub playing: bool,
     pub snapped: bool,
 }
@@ -508,6 +509,19 @@ fn paint(hwnd: HWND, state: &State) {
                 small,
             );
             round_fill(dc, [12, 92, 288, 96], scale, 2, OUTLINE);
+            if let Some((start, end)) = view.loop_region {
+                let left = 12 + (276.0 * start.clamp(0.0, 1.0)) as i32;
+                let right = 12 + (276.0 * end.clamp(0.0, 1.0)) as i32;
+                if right > left {
+                    round_fill(
+                        dc,
+                        [left, 92, right, 96],
+                        scale,
+                        2,
+                        mix(BRAND, SURFACE, 0.62),
+                    );
+                }
+            }
             let played = 12 + (276.0 * view.progress.clamp(0.0, 1.0)) as i32;
             if played > 12 {
                 round_fill(dc, [12, 92, played, 96], scale, 2, BRAND);

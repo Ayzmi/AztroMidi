@@ -14,6 +14,10 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+// Keep the damper pedal down briefly after a stop so the last chord rings
+// out instead of clicking off with the key release.
+const STOP_TAIL: Duration = Duration::from_millis(320);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Stopped,
@@ -99,6 +103,8 @@ pub enum Command {
     Play(f64),
     Pause,
     Stop,
+    // Stops at once without a ring-out; used by the panic action.
+    Panic,
     Seek(f64),
     Loop(Option<(f64, f64)>),
     LiveKey {
@@ -244,6 +250,7 @@ struct Player {
     start_at: Option<Instant>,
     live_until: Option<Instant>,
     loop_region: Option<(f64, f64)>,
+    stop_tail: Option<Instant>,
 }
 
 impl Player {
@@ -264,10 +271,12 @@ impl Player {
             start_at: None,
             live_until: None,
             loop_region: None,
+            stop_tail: None,
         }
     }
 
     fn clear(&mut self, device: &mut impl Device) {
+        self.stop_tail = None;
         if self.output == Output::Voice
             || self.sustain
             || self.snapshot.held.iter().any(|held| *held)
@@ -298,6 +307,72 @@ impl Player {
         } else {
             self.clear(device);
         }
+    }
+
+    // Lets the last chord ring out: hold the pedal, lift the note keys, then
+    // drop the dampers a moment later. A hard stop clears everything at once.
+    fn halt(&mut self, device: &mut impl Device, natural: bool) {
+        if self.stop_tail.is_some() {
+            self.lift_stop_pedal(device);
+        }
+        if !natural || self.output == Output::Voice {
+            self.stop_notes(device);
+            return;
+        }
+        if !self.snapshot.held.iter().any(|held| *held) {
+            if self.sustain {
+                // The chord is already ringing on the pedal; let it fade.
+                self.stop_tail = Some(Instant::now() + STOP_TAIL);
+                self.restore_sustain = true;
+            } else {
+                self.clear(device);
+            }
+            return;
+        }
+        if !self.sustain && device.sustain(self.output, true).is_err() {
+            self.clear(device);
+            return;
+        }
+        self.sustain = true;
+        self.pedals.clear();
+        self.last_bucket = None;
+        self.restore_sustain = true;
+        if self.release_notes(device).is_err() {
+            self.clear(device);
+            return;
+        }
+        self.stop_tail = Some(Instant::now() + STOP_TAIL);
+    }
+
+    // Lifts the held keys but leaves the pedal alone, so whatever was
+    // sounding keeps ringing into a seek or loop wrap.
+    fn release_notes(&mut self, device: &mut impl Device) -> Result<(), OutputError> {
+        for pitch in 0..128u8 {
+            if !self.snapshot.held[pitch as usize] {
+                continue;
+            }
+            if let Some(key) = keys::lookup(pitch) {
+                device.release(self.output, pitch, key)?;
+            }
+            self.owners[pitch as usize] = None;
+            self.snapshot.held[pitch as usize] = false;
+        }
+        self.snapshot.live = false;
+        self.live_until = None;
+        Ok(())
+    }
+
+    fn lift_stop_pedal(&mut self, device: &mut impl Device) {
+        self.stop_tail = None;
+        if device.sustain(self.output, false).is_err() {
+            device.reset(self.output);
+        }
+        self.sustain = false;
+        self.owners.fill(None);
+        self.pedals.clear();
+        self.snapshot.held.fill(false);
+        self.last_bucket = None;
+        self.restore_sustain = true;
     }
 
     fn live_key(&mut self, pitch: u8, down: bool, device: &mut impl Device) {
@@ -432,6 +507,16 @@ impl Player {
             }
             Command::Play(countdown) if !self.events.is_empty() => {
                 self.end_live(device);
+                if self.stop_tail.is_some() {
+                    if self.snapshot.state == State::Paused {
+                        // Resume: keep the pedal down; the tick reconciles it
+                        // with the position instead of flicking it up and down.
+                        self.stop_tail = None;
+                        self.restore_sustain = true;
+                    } else {
+                        self.lift_stop_pedal(device);
+                    }
+                }
                 self.snapshot.output_error = None;
                 if self.snapshot.index >= self.events.len() {
                     self.seek(self.loop_region.map_or(0.0, |(start, _)| start));
@@ -448,7 +533,7 @@ impl Player {
                 }
             }
             Command::Pause => {
-                self.stop_notes(device);
+                self.halt(device, true);
                 if self.snapshot.playing() {
                     self.snapshot.state = State::Paused;
                 }
@@ -457,7 +542,16 @@ impl Player {
                 self.snapshot.waiting = false;
             }
             Command::Stop => {
-                self.stop_notes(device);
+                self.halt(device, true);
+                self.seek(0.0);
+                self.snapshot.state = State::Stopped;
+                self.snapshot.output_error = None;
+                self.snapshot.waiting = false;
+                self.snapshot.countdown = 0.0;
+                self.start_at = None;
+            }
+            Command::Panic => {
+                self.halt(device, false);
                 self.seek(0.0);
                 self.snapshot.state = State::Stopped;
                 self.snapshot.output_error = None;
@@ -466,7 +560,16 @@ impl Player {
                 self.start_at = None;
             }
             Command::Seek(position) => {
-                self.clear(device);
+                if self.snapshot.playing() {
+                    // Lift the keys but keep the pedal, so the jump does not click.
+                    if self.release_notes(device).is_err() {
+                        self.clear(device);
+                    } else {
+                        self.restore_sustain = true;
+                    }
+                } else {
+                    self.clear(device);
+                }
                 self.seek(position);
             }
             Command::Loop(region) => {
@@ -507,6 +610,13 @@ impl Player {
             return Some((Duration::ZERO, false));
         }
         if self.snapshot.state != State::Playing {
+            if let Some(until) = self.stop_tail {
+                if now >= until {
+                    self.lift_stop_pedal(device);
+                } else {
+                    return Some((until.saturating_duration_since(now), false));
+                }
+            }
             if self.live_until.is_some_and(|until| now >= until) {
                 self.end_live(device);
             }
@@ -550,7 +660,12 @@ impl Player {
         if let Some((start, end)) = self.loop_region
             && self.snapshot.position >= end
         {
-            self.clear(device);
+            // Lift the keys over the wrap; the pedal keeps the chord ringing.
+            if self.release_notes(device).is_err() {
+                self.clear(device);
+            } else {
+                self.restore_sustain = true;
+            }
             self.seek(start);
             return Some((Duration::ZERO, false));
         }
@@ -564,9 +679,12 @@ impl Player {
             }
             self.snapshot.index += 1;
         }
-        self.stop_notes(device);
+        self.halt(device, true);
         self.snapshot.state = State::Stopped;
         self.snapshot.finished += 1;
+        if let Some(until) = self.stop_tail {
+            return Some((until.saturating_duration_since(Instant::now()), false));
+        }
         device
             .release_pending()
             .then_some((Duration::from_millis(40), false))
@@ -579,7 +697,8 @@ impl Player {
         if self.restore_sustain {
             self.restore_sustain = false;
             let down = !self.pedals.is_empty();
-            if self.sustain != down {
+            // While a stop tail is ringing the pedal stays down until it ends.
+            if self.stop_tail.is_none() && self.sustain != down {
                 device.sustain(self.output, down)?;
                 self.sustain = down;
             }
@@ -638,6 +757,8 @@ impl Player {
                 let down = event.action == Action::PedalDown;
                 if down {
                     self.pedals.insert(event.id);
+                    // Playback owns the pedal again, so no ring-out to lift.
+                    self.stop_tail = None;
                 } else {
                     self.pedals.remove(&event.id);
                 }
@@ -893,8 +1014,9 @@ mod tests {
         assert_eq!(recorder.presses, 1);
         assert_eq!(player.snapshot.position, 0.0);
         player.command(Command::Pause, &mut recorder);
-        assert_eq!(recorder.resets, 1);
         assert_eq!(player.snapshot.state, State::Paused);
+        assert!(!player.snapshot.held[60]);
+        assert_eq!(recorder.pedal, vec![true]);
     }
 
     #[test]
@@ -993,6 +1115,85 @@ mod tests {
 
         assert_eq!(recorder.finishes, 1);
         assert_eq!(recorder.resets, 0);
+        assert!(!player.snapshot.held[60]);
+        assert_eq!(player.snapshot.state, State::Stopped);
+    }
+
+    #[test]
+    fn stopping_keyboard_playback_lifts_keys_before_the_pedal() {
+        let mut player = Player::new();
+        let mut recorder = Recorder {
+            focused: true,
+            ..Default::default()
+        };
+        player.events = Arc::new([
+            Event {
+                time: 0.0,
+                action: Action::Press,
+                pitch: 60,
+                velocity: 100,
+                id: 0,
+            },
+            Event {
+                time: 5.0,
+                action: Action::Release,
+                pitch: 60,
+                velocity: 0,
+                id: 0,
+            },
+        ]);
+        player.snapshot.length = 5.0;
+        player.command(Command::Play(0.0), &mut recorder);
+        let start = player.last_tick;
+        player.tick(start, &mut recorder);
+        assert!(player.snapshot.held[60]);
+
+        player.command(Command::Stop, &mut recorder);
+
+        assert_eq!(recorder.pedal, vec![true]);
+        assert!(!player.snapshot.held[60]);
+        assert!(player.stop_tail.is_some());
+        let until = player.stop_tail.unwrap();
+        player.tick(until + Duration::from_millis(1), &mut recorder);
+        assert_eq!(recorder.pedal, vec![true, false]);
+        assert!(player.stop_tail.is_none());
+        assert_eq!(player.snapshot.state, State::Stopped);
+    }
+
+    #[test]
+    fn panic_lifts_the_pedal_at_once() {
+        let mut player = Player::new();
+        let mut recorder = Recorder {
+            focused: true,
+            ..Default::default()
+        };
+        player.events = Arc::new([
+            Event {
+                time: 0.0,
+                action: Action::Press,
+                pitch: 60,
+                velocity: 100,
+                id: 0,
+            },
+            Event {
+                time: 9.0,
+                action: Action::Release,
+                pitch: 60,
+                velocity: 0,
+                id: 0,
+            },
+        ]);
+        player.snapshot.length = 10.0;
+        player.command(Command::Play(0.0), &mut recorder);
+        let start = player.last_tick;
+        player.tick(start, &mut recorder);
+        assert!(player.snapshot.held[60], "presses={}", recorder.presses);
+
+        player.command(Command::Panic, &mut recorder);
+
+        assert_eq!(recorder.resets, 1);
+        assert!(recorder.pedal.is_empty());
+        assert!(player.stop_tail.is_none());
         assert!(!player.snapshot.held[60]);
         assert_eq!(player.snapshot.state, State::Stopped);
     }
@@ -1101,10 +1302,13 @@ mod tests {
         player.command(Command::Pause, &mut recorder);
         player.command(Command::Play(0.0), &mut recorder);
         player.tick(player.last_tick, &mut recorder);
-        assert_eq!(recorder.pedal, [true, true]);
+        // Pausing leaves the pedal down, so resuming must not flick it.
+        assert_eq!(recorder.pedal, [true]);
         player.command(Command::Seek(3.0), &mut recorder);
         player.tick(player.last_tick, &mut recorder);
-        assert_eq!(recorder.pedal, [true, true, true]);
+        // The pedal is still down, so the seek must not lift and re-press it.
+        assert_eq!(recorder.pedal, [true]);
+        assert!(player.sustain);
     }
 
     #[test]

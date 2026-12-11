@@ -31,7 +31,10 @@ use windows::{
 
 // A slightly deeper queue rides out CPU spikes without noticeable key delay.
 const QUEUED_FRAMES: u32 = RATE * 24 / 1000;
-const RELEASE_TAIL: Duration = Duration::from_millis(850);
+// Let the last chord ring on the pedal, then drop the dampers and keep
+// rendering the room tail until it fades.
+const STOP_RING: Duration = Duration::from_millis(300);
+const RELEASE_TAIL: Duration = Duration::from_millis(1400);
 
 pub struct Endpoint {
     pub id: String,
@@ -288,6 +291,7 @@ pub struct Stream {
     active: bool,
     notes_active: bool,
     tail_until: Option<Instant>,
+    damper_at: Option<Instant>,
     _com: Apartment,
 }
 
@@ -332,6 +336,7 @@ impl Stream {
             active: false,
             notes_active: false,
             tail_until: None,
+            damper_at: None,
             _com,
         })
     }
@@ -361,6 +366,8 @@ impl Stream {
         self.activate(settings)?;
         self.notes_active = true;
         self.tail_until = None;
+        self.damper_at = None;
+        self.piano.damper();
         Ok(true)
     }
 
@@ -406,6 +413,7 @@ impl Stream {
         }
         self.notes_active = false;
         self.piano.finish();
+        self.damper_at = Some(Instant::now() + STOP_RING);
         self.tail_until = Some(Instant::now() + RELEASE_TAIL);
     }
 
@@ -436,6 +444,7 @@ impl Stream {
         self.active = false;
         self.notes_active = false;
         self.tail_until = None;
+        self.damper_at = None;
         self.piano.reset();
         self.limit = 1.0;
         Ok(())
@@ -476,6 +485,10 @@ impl Stream {
         }
         if !self.active {
             return Ok(false);
+        }
+        if self.damper_at.is_some_and(|until| Instant::now() >= until) {
+            self.damper_at = None;
+            self.piano.damper();
         }
         if self.tail_until.is_some_and(|until| Instant::now() >= until) {
             self.tail_until = None;

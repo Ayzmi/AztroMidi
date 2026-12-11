@@ -51,12 +51,15 @@ The acoustic piano uses [Salamander Grand Piano V3](https://github.com/sfzinstru
 
 - Play on the standard **61-key layout** or the **88-key layout** on pianos that support the Ctrl extension.
 - Follow MIDI tempo changes, adjust speed from 0.25× to 2×, and transpose notes to fit the keyboard.
+  AztroMidi remembers the speed and transpose you pick for each song, so a slow practice pass is
+  still slow when you come back to it. Turn this off in **Settings → Audio**.
 - Solo or mute tracks, follow the sustain pedal, and use velocity keys on supported pianos.
 - Search your library, keep favorites, sort by name, duration or newest, and loop a song or continue to the next one.
+- Find a score from the Song finder page, convert it to MIDI in the browser, and let AztroMidi import the finished download automatically.
 - Mark an A–B region on the seek bar to practise a passage. The loop wraps back to A and keeps the pedal state clean.
 - See which keys are playing and which notes are coming up. Selecting another song during playback keeps the current song going until you double-click or press **Enter**.
 
-AztroMidi looks for a `songs` folder beside the executable by default and saves portable preferences in `settings.json`.
+AztroMidi looks for a `songs` folder beside the executable by default and saves portable preferences in `settings.json`. **Settings → Library & window** can also start AztroMidi with Windows.
 
 ## Humanize
 

@@ -137,10 +137,16 @@ impl Piano {
     }
 
     pub fn finish(&mut self) {
-        self.pedal = false;
+        // Keep the pedal down so the stream can let the last chord ring
+        // before it drops the dampers.
+        self.pedal = true;
         for note in &mut self.notes {
             note.released = true;
         }
+    }
+
+    pub fn damper(&mut self) {
+        self.pedal = false;
     }
 
     pub fn frame(&mut self, room: f32) -> f32 {

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -166,6 +167,24 @@ impl Hotkeys {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
+pub struct SongTuning {
+    pub speed: f64,
+    pub transpose: i32,
+    pub voice_transpose: i32,
+}
+
+impl Default for SongTuning {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            transpose: 0,
+            voice_transpose: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "PascalCase")]
 pub struct Settings {
     pub library_folder: String,
     pub library_sort: LibrarySort,
@@ -182,8 +201,14 @@ pub struct Settings {
     pub animations: bool,
     pub repeat: bool,
     pub auto_next: bool,
+    pub start_with_windows: bool,
+    pub finder_watch_downloads: bool,
+    pub finder_folder: String,
     pub countdown_seconds: i32,
     pub speed: f64,
+    pub remember_song: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub song_tuning: BTreeMap<String, SongTuning>,
     pub min_hold_ms: f64,
     pub max_hold_ms: f64,
     pub drop_action: DropAction,
@@ -221,8 +246,13 @@ impl Default for Settings {
             animations: true,
             repeat: false,
             auto_next: false,
+            start_with_windows: false,
+            finder_watch_downloads: false,
+            finder_folder: String::new(),
             countdown_seconds: 3,
             speed: 1.0,
+            remember_song: true,
+            song_tuning: BTreeMap::new(),
             min_hold_ms: 25.0,
             max_hold_ms: 4000.0,
             drop_action: DropAction::default(),
@@ -255,6 +285,12 @@ impl Settings {
     fn from_json(bytes: &[u8]) -> Self {
         let Ok(Value::Object(mut saved)) = serde_json::from_slice(bytes) else {
             return Self::default();
+        };
+        // The song map is merged by hand: the defaults are empty, so the
+        // generic merge would drop every saved entry.
+        let tuning = match saved.remove("SongTuning") {
+            Some(Value::Object(entries)) => entries,
+            _ => serde_json::Map::new(),
         };
         for (key, variants) in [
             ("Layout", &["Keys61", "Keys88"][..]),
@@ -302,6 +338,21 @@ impl Settings {
         let mut merged = serde_json::to_value(Self::default()).expect("serializable defaults");
         merge_settings(&mut merged, Value::Object(saved));
         let mut settings: Self = serde_json::from_value(merged).unwrap_or_default();
+        settings.song_tuning = tuning
+            .into_iter()
+            .filter_map(|(path, value)| {
+                let path = path.trim().to_lowercase();
+                let mut tuning: SongTuning = serde_json::from_value(value).ok()?;
+                tuning.speed = if tuning.speed.is_finite() {
+                    tuning.speed.clamp(0.25, 2.0)
+                } else {
+                    1.0
+                };
+                tuning.transpose = tuning.transpose.clamp(-48, 48);
+                tuning.voice_transpose = tuning.voice_transpose.clamp(-48, 48);
+                (!path.is_empty()).then_some((path, tuning))
+            })
+            .collect();
         settings.countdown_seconds = settings.countdown_seconds.clamp(0, 10);
         settings.speed = settings.speed.clamp(0.25, 2.0);
         settings.min_hold_ms = settings.min_hold_ms.clamp(5.0, 120.0);
@@ -443,5 +494,59 @@ mod tests {
         assert_eq!(settings.voice.monitor, "headphones");
         assert_eq!(settings.voice.monitor_level, 42.0);
         assert_eq!(settings.voice.room, 60.0);
+    }
+
+    #[test]
+    fn saved_song_settings_survive_a_reload() {
+        let path =
+            std::env::temp_dir().join(format!("aztromidi-settings-{}.json", unique_suffix()));
+        let mut settings = Settings {
+            remember_song: false,
+            ..Settings::default()
+        };
+        settings.song_tuning.insert(
+            "c:\\songs\\a.mid".into(),
+            SongTuning {
+                speed: 0.6,
+                transpose: 3,
+                voice_transpose: 5,
+            },
+        );
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        let _ = fs::remove_file(path);
+        assert!(!loaded.remember_song);
+        assert_eq!(loaded.song_tuning, settings.song_tuning);
+    }
+
+    #[test]
+    fn finder_settings_keep_their_defaults_for_old_files() {
+        let settings = Settings::from_json(br#"{"Speed":1.2}"#);
+        assert!(!settings.finder_watch_downloads);
+        assert!(settings.finder_folder.is_empty());
+        let settings =
+            Settings::from_json(br#"{"FinderWatchDownloads":true,"FinderFolder":"D:/MIDI"}"#);
+        assert!(settings.finder_watch_downloads);
+        assert_eq!(settings.finder_folder, "D:/MIDI");
+    }
+
+    #[test]
+    fn keeps_saved_song_settings_and_cleans_bad_entries() {
+        let settings = Settings::from_json(
+            br#"{"RememberSong":false,"SongTuning":{
+                "C:\\Songs\\A.mid":{"Speed":0.75,"Transpose":4,"VoiceTranspose":-2},
+                " C:\\Songs\\B.mid ":{"Speed":9.0,"Transpose":900},
+                "C:\\Songs\\C.mid":"broken","":{}}}"#,
+        );
+        assert!(!settings.remember_song);
+        assert_eq!(settings.song_tuning.len(), 2);
+        let a = &settings.song_tuning["c:\\songs\\a.mid"];
+        assert_eq!((a.speed, a.transpose, a.voice_transpose), (0.75, 4, -2));
+        let b = &settings.song_tuning["c:\\songs\\b.mid"];
+        assert_eq!((b.speed, b.transpose), (2.0, 48));
+
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["RememberSong"], false);
+        assert_eq!(json["SongTuning"]["c:\\songs\\a.mid"]["Speed"], 0.75);
     }
 }

@@ -10,7 +10,7 @@ use crate::{
 };
 use eframe::egui::{self, Key, Pos2, Vec2, ViewportBuilder, ViewportCommand, WindowLevel};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::Arc;
@@ -28,6 +28,7 @@ const MINI_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Page {
     Player,
+    Finder,
     Humanize,
     Settings,
 }
@@ -52,6 +53,7 @@ impl SettingsTab {
 impl Page {
     fn parse(page: &str) -> Self {
         match page {
+            "Song finder" => Self::Finder,
             "Humanize" => Self::Humanize,
             "Settings" => Self::Settings,
             _ => Self::Player,
@@ -61,6 +63,7 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Self::Player => "Player",
+            Self::Finder => "Song finder",
             Self::Humanize => "Humanize",
             Self::Settings => "Settings",
         }
@@ -175,6 +178,88 @@ enum CableTest {
     Done(Result<f32, String>),
 }
 
+// Picks up finished MIDI downloads so a converted score lands in the library
+// without a trip through the Open dialog.
+struct Downloads {
+    folder: PathBuf,
+    seen: HashMap<PathBuf, u64>,
+    handled: HashMap<PathBuf, u64>,
+    primed: bool,
+    next: Instant,
+}
+
+impl Downloads {
+    const INTERVAL: Duration = Duration::from_millis(1200);
+
+    fn new(folder: PathBuf) -> Self {
+        Self {
+            folder,
+            seen: HashMap::new(),
+            handled: HashMap::new(),
+            primed: false,
+            next: Instant::now(),
+        }
+    }
+
+    // A file only counts once two polls saw the same size, so half-written
+    // downloads are left alone.
+    fn due(&mut self, now: Instant) -> Vec<PathBuf> {
+        if now < self.next {
+            return Vec::new();
+        }
+        self.next = now + Self::INTERVAL;
+        let files = self.list();
+        if !self.primed {
+            // Whatever was already sitting in the folder is old news.
+            self.handled = files.clone();
+            self.seen = files;
+            self.primed = true;
+            return Vec::new();
+        }
+        let mut fresh = Vec::new();
+        for (path, size) in &files {
+            if self.seen.get(path) == Some(size) && self.handled.get(path) != Some(size) {
+                fresh.push(path.clone());
+            }
+        }
+        fresh.sort();
+        fresh.truncate(4);
+        for path in &fresh {
+            if let Some(size) = files.get(path) {
+                self.handled.insert(path.clone(), *size);
+            }
+        }
+        // A deleted download may be fetched again later under the same name.
+        self.handled.retain(|path, _| files.contains_key(path));
+        self.seen = files;
+        fresh
+    }
+
+    fn list(&self) -> HashMap<PathBuf, u64> {
+        let mut files = HashMap::new();
+        let Ok(entries) = std::fs::read_dir(&self.folder) else {
+            return files;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let midi = path.extension().and_then(|extension| extension.to_str());
+            if !midi.is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("mid") || extension.eq_ignore_ascii_case("midi")
+            }) {
+                continue;
+            }
+            // A download still being written has a zero size.
+            if let Ok(metadata) = entry.metadata()
+                && metadata.is_file()
+                && metadata.len() > 0
+            {
+                files.insert(path, metadata.len());
+            }
+        }
+        files
+    }
+}
+
 impl SongState {
     fn transpose(&self, output: Output) -> i32 {
         if output == Output::Voice {
@@ -227,6 +312,10 @@ struct Desktop {
     event_density: Vec<f32>,
     toast: Option<Toast>,
     cable_test: Option<CableTest>,
+    autostart: bool,
+    finder_query: String,
+    finder_link: String,
+    downloads: Option<Downloads>,
 }
 
 impl Desktop {
@@ -285,6 +374,10 @@ impl Desktop {
             event_density: Vec::new(),
             toast: None,
             cable_test: None,
+            autostart: win::autostart_enabled(),
+            finder_query: String::new(),
+            finder_link: String::new(),
+            downloads: None,
         };
         app.register_hotkeys();
         app.configure();
@@ -349,6 +442,48 @@ impl Desktop {
         if let Some(paths) = dialog.pick_files() {
             self.enqueue_import(paths);
         }
+    }
+
+    fn choose_downloads_folder(&mut self) {
+        self.end_live_input();
+        let mut dialog = rfd::FileDialog::new().set_title("Folder to watch for MIDI downloads");
+        if let Some(folder) = downloads_folder(&self.settings) {
+            dialog = dialog.set_directory(folder);
+        }
+        if let Some(folder) = dialog.pick_folder() {
+            self.settings.finder_folder = folder.to_string_lossy().into_owned();
+            self.downloads = None;
+        }
+    }
+
+    fn sync_downloads(&mut self, now: Instant) {
+        if !self.settings.finder_watch_downloads {
+            self.downloads = None;
+            return;
+        }
+        let Some(folder) = downloads_folder(&self.settings) else {
+            self.downloads = None;
+            return;
+        };
+        if !matches!(&self.downloads, Some(downloads) if downloads.folder == folder) {
+            self.downloads = Some(Downloads::new(folder));
+        }
+        let fresh = self
+            .downloads
+            .as_mut()
+            .map_or_else(Vec::new, |downloads| downloads.due(now));
+        if let Some(first) = fresh.first() {
+            let name = first
+                .file_name()
+                .map_or_else(|| first.to_string_lossy(), |name| name.to_string_lossy());
+            self.hint = format!("New download found: {name}");
+            self.enqueue_import(fresh);
+        }
+        let wait = self.downloads.as_ref().map_or(Duration::ZERO, |downloads| {
+            downloads.next.saturating_duration_since(now)
+        });
+        self.ctx
+            .request_repaint_after(wait.max(Duration::from_millis(40)));
     }
 
     fn open_folder(&mut self, path: &Path) {
@@ -440,7 +575,18 @@ impl Desktop {
             transpose: 0,
             voice_transpose: 0,
         };
-        if self.settings.auto_transpose {
+        let tuning = self
+            .settings
+            .remember_song
+            .then(|| self.settings.song_tuning.get(&tuning_key(path)))
+            .flatten()
+            .cloned();
+        if let Some(tuning) = tuning {
+            song.transpose = tuning.transpose;
+            song.voice_transpose = tuning.voice_transpose;
+            self.settings.speed = tuning.speed;
+            self.configure();
+        } else if self.settings.auto_transpose {
             song.transpose = auto_transpose(&song, &self.settings);
         }
         self.ctx
@@ -688,7 +834,23 @@ impl Desktop {
     fn speed(&mut self, change: f64) {
         self.settings.speed = ((self.settings.speed + change) * 100.0).round() / 100.0;
         self.settings.speed = self.settings.speed.clamp(0.25, 2.0);
+        self.remember_tuning();
         self.configure();
+    }
+
+    fn remember_tuning(&mut self) {
+        if !self.settings.remember_song {
+            return;
+        }
+        let Some(song) = &self.song else { return };
+        let tuning = settings::SongTuning {
+            speed: self.settings.speed,
+            transpose: song.transpose,
+            voice_transpose: song.voice_transpose,
+        };
+        self.settings
+            .song_tuning
+            .insert(tuning_key(&song.path), tuning);
     }
 
     fn show_page(&mut self, page: Page) {
@@ -830,6 +992,7 @@ impl Desktop {
             (Key::Num1, Page::Player),
             (Key::Num2, Page::Humanize),
             (Key::Num3, Page::Settings),
+            (Key::Num4, Page::Finder),
         ] {
             if ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, key)) {
                 self.show_page(page);
@@ -897,9 +1060,9 @@ impl Desktop {
 
     fn panic(&mut self) {
         self.end_live_input();
-        self.engine.send(Command::Stop);
+        self.engine.send(Command::Panic);
         self.seek_preview = None;
-        self.toast("Stopped playback and released every key.", ToastKind::Info);
+        self.toast("Stopped instantly and released every key.", ToastKind::Info);
     }
 
     fn clear_loop(&mut self) {
@@ -964,6 +1127,22 @@ impl Desktop {
             {
                 *held = Some(pitch);
                 self.engine.send(Command::LiveKey { pitch, down: true });
+            }
+        }
+    }
+
+    fn sync_autostart(&mut self) {
+        if self.settings.start_with_windows == self.autostart {
+            return;
+        }
+        match win::set_autostart(self.settings.start_with_windows) {
+            Ok(()) => self.autostart = self.settings.start_with_windows,
+            Err(error) => {
+                self.settings.start_with_windows = self.autostart;
+                self.toast(
+                    format!("Could not update Windows startup: {error}"),
+                    ToastKind::Warn,
+                );
             }
         }
     }
@@ -1070,6 +1249,7 @@ impl eframe::App for Desktop {
         self.enqueue_import(drops);
         self.shortcuts();
         self.update_import();
+        self.sync_downloads(now);
         self.library.update_durations();
         self.poll_cable_test();
         if matches!(self.cable_test, Some(CableTest::Running(_))) {
@@ -1117,6 +1297,10 @@ impl eframe::App for Desktop {
                     speed: format!("{:.2}x", self.settings.speed),
                     next: playback::upcoming(&self.events, snapshot.index, 8, self.settings.output),
                     progress: (snapshot.position / snapshot.length.max(0.1)).clamp(0.0, 1.0),
+                    loop_region: self.loop_a.zip(self.loop_b).map(|(a, b)| {
+                        let length = snapshot.length.max(0.1);
+                        ((a.min(b) / length) as f32, (a.max(b) / length) as f32)
+                    }),
                     playing,
                     snapped: self.settings.mini_snap_to_roblox,
                 },
@@ -1130,6 +1314,7 @@ impl eframe::App for Desktop {
                     .saturating_duration_since(Instant::now()),
             );
         }
+        self.sync_autostart();
         self.save_later(now);
     }
 }
@@ -1168,6 +1353,57 @@ fn library_folder(settings: &Settings, fallback: &Path) -> PathBuf {
     }
 }
 
+// Where the song finder looks for finished downloads.
+fn downloads_folder(settings: &Settings) -> Option<PathBuf> {
+    let custom = Path::new(&settings.finder_folder);
+    if custom.is_dir() {
+        Some(custom.to_path_buf())
+    } else {
+        win::downloads_folder()
+    }
+}
+
+const MUSESCORE_SEARCH: &str = "https://musescore.com/sheetmusic?text=";
+const NANOMIDI: &str = "https://nanomidi.net/musescore-downloader";
+
+fn musescore_search(query: &str) -> String {
+    let mut url = String::from(MUSESCORE_SEARCH);
+    for byte in query.trim().bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                url.push(byte as char);
+            }
+            _ => url.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    url
+}
+
+// nanoMIDI only answers for plain score links, so normalize what people paste.
+fn score_url(text: &str) -> Option<String> {
+    const PREFIXES: [&str; 4] = [
+        "https://musescore.com/",
+        "http://musescore.com/",
+        "https://www.musescore.com/",
+        "http://www.musescore.com/",
+    ];
+    let text = text.trim();
+    let path = PREFIXES.iter().find_map(|prefix| {
+        text.get(..prefix.len())
+            .filter(|head| head.eq_ignore_ascii_case(prefix))
+            .map(|_| &text[prefix.len()..])
+    })?;
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let segments: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
+    // A score link always carries the numeric score id after /scores/.
+    let index = segments.iter().position(|part| *part == "scores")?;
+    let id = segments.get(index + 1)?;
+    if id.is_empty() || !id.chars().all(|character| character.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("https://musescore.com/{}", segments.join("/")))
+}
+
 fn auto_transpose(song: &SongState, settings: &Settings) -> i32 {
     keys::best_transpose(
         song.midi
@@ -1177,6 +1413,11 @@ fn auto_transpose(song: &SongState, settings: &Settings) -> i32 {
             .map(|note| note.pitch),
         settings.layout,
     )
+}
+
+// Windows paths are case-insensitive, so saved settings use one spelling.
+fn tuning_key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
 }
 
 fn format_time(seconds: f64) -> String {
@@ -1202,4 +1443,61 @@ fn event_density(events: &[Event]) -> Vec<f32> {
         *value = (*value / peak).sqrt();
     }
     density
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_queries_are_escaped() {
+        assert_eq!(
+            musescore_search("  River Flows & You "),
+            "https://musescore.com/sheetmusic?text=River%20Flows%20%26%20You"
+        );
+    }
+
+    #[test]
+    fn score_links_are_normalized() {
+        assert_eq!(
+            score_url(" https://musescore.com/user/123/scores/456789?share=1 ").as_deref(),
+            Some("https://musescore.com/user/123/scores/456789")
+        );
+        assert_eq!(
+            score_url("https://www.musescore.com/user/12/scores/34/").as_deref(),
+            Some("https://musescore.com/user/12/scores/34")
+        );
+        assert_eq!(
+            score_url("https://musescore.com/sheetmusic?text=river"),
+            None
+        );
+        assert_eq!(score_url("https://example.com/user/1/scores/2"), None);
+        assert_eq!(score_url("https://musescore.com/user/1/scores/abc"), None);
+    }
+
+    #[test]
+    fn downloads_only_pick_up_settled_files() {
+        let dir =
+            std::env::temp_dir().join(format!("aztromidi-downloads-{}", settings::unique_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("Old.mid");
+        std::fs::write(&old, b"MThd").unwrap();
+        let mut downloads = Downloads::new(dir.clone());
+        let now = Instant::now();
+        // Whatever was there first is never imported.
+        assert!(downloads.due(now).is_empty());
+        assert!(downloads.due(now + Duration::from_secs(2)).is_empty());
+        // A fresh download waits one poll before it counts.
+        let fresh = dir.join("New.mid");
+        std::fs::write(&fresh, b"MThd").unwrap();
+        assert!(downloads.due(now + Duration::from_secs(4)).is_empty());
+        assert_eq!(
+            downloads.due(now + Duration::from_secs(6)),
+            vec![fresh.clone()]
+        );
+        // It stays imported once only while the file is still there.
+        assert!(downloads.due(now + Duration::from_secs(8)).is_empty());
+        assert!(downloads.due(now + Duration::from_secs(10)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -16,8 +16,21 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::{Dwm::DwmSetWindowAttribute, Gdi::ClientToScreen};
 use windows_sys::Win32::Media::{Audio::*, timeBeginPeriod, timeEndPeriod};
 use windows_sys::Win32::System::{
-    DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Threading::*,
+    Com::CoTaskMemFree,
+    DataExchange::{
+        COPYDATASTRUCT, CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard,
+        SetClipboardData,
+    },
+    LibraryLoader::GetModuleHandleW,
+    Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+    Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+        RegSetValueExW,
+    },
+    Threading::*,
 };
+use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, ShellExecuteW};
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 
 pub mod mini;
@@ -276,6 +289,117 @@ pub fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain([0]).collect()
 }
 
+// A debug build must not take over the release build's startup entry.
+const AUTOSTART: &str = if cfg!(debug_assertions) {
+    "AztroMidi Debug"
+} else {
+    "AztroMidi"
+};
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+fn autostart_command() -> io::Result<String> {
+    Ok(format!("\"{}\"", std::env::current_exe()?.display()))
+}
+
+pub fn autostart_enabled() -> bool {
+    autostart_enabled_as(AUTOSTART)
+}
+
+pub fn set_autostart(enabled: bool) -> io::Result<()> {
+    set_autostart_as(AUTOSTART, enabled)
+}
+
+fn autostart_enabled_as(name: &str) -> bool {
+    let Ok(command) = autostart_command() else {
+        return false;
+    };
+    unsafe {
+        let mut key: HKEY = null_mut();
+        let status = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            wide(RUN_KEY).as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut key,
+        );
+        if status != 0 {
+            return false;
+        }
+        let name = wide(name);
+        let mut size = 0u32;
+        let status = RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            null(),
+            null_mut(),
+            null_mut(),
+            &mut size,
+        );
+        let mut enabled = false;
+        if status == 0 && size > 2 {
+            let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+            let status = RegQueryValueExW(
+                key,
+                name.as_ptr(),
+                null(),
+                null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+            );
+            if status == 0 {
+                let len = buffer
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(buffer.len());
+                let saved = OsString::from_wide(&buffer[..len]);
+                enabled = saved.to_string_lossy().eq_ignore_ascii_case(&command);
+            }
+        }
+        RegCloseKey(key);
+        enabled
+    }
+}
+
+fn set_autostart_as(name: &str, enabled: bool) -> io::Result<()> {
+    let command = autostart_command()?;
+    unsafe {
+        let mut key: HKEY = null_mut();
+        let status = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            wide(RUN_KEY).as_ptr(),
+            0,
+            null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            null(),
+            &mut key,
+            null_mut(),
+        );
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let name = wide(name);
+        let status = if enabled {
+            let data: Vec<u16> = OsStr::new(&command).encode_wide().chain([0]).collect();
+            RegSetValueExW(
+                key,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                data.as_ptr().cast(),
+                (data.len() * 2) as u32,
+            )
+        } else {
+            RegDeleteValueW(key, name.as_ptr())
+        };
+        RegCloseKey(key);
+        if status != 0 && status != ERROR_FILE_NOT_FOUND {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        Ok(())
+    }
+}
+
 pub fn error_box(text: &str) {
     unsafe {
         MessageBoxW(
@@ -300,6 +424,98 @@ pub fn open_sound_settings() {
     let _ = std::process::Command::new("control.exe")
         .arg("mmsys.cpl,,1")
         .spawn();
+}
+
+// CF_UNICODETEXT. Windows hides it in the Ole module, which would pull a whole
+// feature in for one number.
+const UNICODE_TEXT: u32 = 13;
+
+/// Opens a link in the default browser. Roblox and MuseScore both live there.
+pub fn open_url(url: &str) -> bool {
+    let operation = wide("open");
+    let target = wide(url);
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            operation.as_ptr(),
+            target.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        ) as isize
+            > 32
+    }
+}
+
+pub fn set_clipboard_text(text: &str) -> bool {
+    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 {
+            return false;
+        }
+        EmptyClipboard();
+        let mut handle = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(units.as_slice()));
+        if !handle.is_null() {
+            let start = GlobalLock(handle);
+            if start.is_null() {
+                GlobalFree(handle);
+                handle = null_mut();
+            } else {
+                std::ptr::copy_nonoverlapping(units.as_ptr(), start.cast::<u16>(), units.len());
+                GlobalUnlock(handle);
+            }
+        }
+        // The clipboard owns the block once it accepts it.
+        let stored = !handle.is_null() && !SetClipboardData(UNICODE_TEXT, handle).is_null();
+        if !stored && !handle.is_null() {
+            GlobalFree(handle);
+        }
+        CloseClipboard();
+        stored
+    }
+}
+
+pub fn clipboard_text() -> Option<String> {
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 {
+            return None;
+        }
+        let handle = GetClipboardData(UNICODE_TEXT);
+        let mut text = None;
+        if !handle.is_null() {
+            let start = GlobalLock(handle).cast::<u16>();
+            if !start.is_null() {
+                let mut length = 0;
+                // Bounded scan: a broken owner must not hang the UI thread.
+                while length < 1_000_000 && *start.add(length) != 0 {
+                    length += 1;
+                }
+                text = Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+                    start, length,
+                )));
+                GlobalUnlock(handle);
+            }
+        }
+        CloseClipboard();
+        text
+    }
+}
+
+pub fn downloads_folder() -> Option<PathBuf> {
+    unsafe {
+        let mut path = null_mut();
+        if SHGetKnownFolderPath(&FOLDERID_Downloads, 0, null_mut(), &mut path) < 0 || path.is_null()
+        {
+            return None;
+        }
+        let mut length = 0;
+        while *path.add(length) != 0 {
+            length += 1;
+        }
+        let text = OsString::from_wide(std::slice::from_raw_parts(path, length));
+        CoTaskMemFree(path.cast());
+        Some(PathBuf::from(text))
+    }
 }
 
 pub fn restore_window(hwnd: HWND) {
@@ -900,4 +1116,21 @@ fn key_events(out: &mut [INPUT], scan: u16, modifier: Modifier, tap: bool) -> us
         count += 1;
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_entry_round_trips() {
+        // A throwaway value name, so the real autostart entry is untouched.
+        let name = "AztroMidi Test Entry";
+        let _ = set_autostart_as(name, false);
+        assert!(!autostart_enabled_as(name));
+        set_autostart_as(name, true).expect("write startup entry");
+        assert!(autostart_enabled_as(name));
+        set_autostart_as(name, false).expect("remove startup entry");
+        assert!(!autostart_enabled_as(name));
+    }
 }

@@ -518,6 +518,7 @@ impl Desktop {
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.page {
                         Page::Player => self.player(ui, snapshot),
+                        Page::Finder => self.finder(ui),
                         Page::Humanize => self.humanize(ui),
                         Page::Settings => self.preferences(ui, snapshot),
                     });
@@ -642,7 +643,7 @@ impl Desktop {
                 ui.add_space(14.0);
 
                 let mut indicator = self.nav_bar_y;
-                for page in [Page::Player, Page::Humanize, Page::Settings] {
+                for page in [Page::Player, Page::Finder, Page::Humanize, Page::Settings] {
                     let selected = self.page == page;
                     let (rect, response) = ui
                         .allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
@@ -958,6 +959,188 @@ impl Desktop {
             });
     }
 
+    fn finder(&mut self, ui: &mut Ui) {
+        ui.heading("Song finder");
+        ui.label(
+            RichText::new("Find a score, turn it into MIDI, and it lands in your library.")
+                .color(MUTED),
+        );
+        ui.add_space(6.0);
+
+        card(ui, |ui| {
+            ui.label(RichText::new("1 · Find a score").size(16.0).strong());
+            ui.label(
+                RichText::new(
+                    "Searches MuseScore in your browser. Free scores from other players convert best.",
+                )
+                .small()
+                .color(MUTED),
+            );
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 156.0).max(120.0);
+                let field = ui.add_sized(
+                    [width, 29.0],
+                    egui::TextEdit::singleline(&mut self.finder_query)
+                        .id(egui::Id::new("finder-search"))
+                        .hint_text("Song title or composer"),
+                );
+                let enter = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                let search = ui
+                    .add_sized(
+                        [148.0, 29.0],
+                        egui::Button::new(RichText::new("Search MuseScore").color(ACCENT)),
+                    )
+                    .clicked();
+                if enter || search {
+                    let query = self.finder_query.trim().to_owned();
+                    if query.is_empty() {
+                        self.toast("Type a song title first.", ToastKind::Warn);
+                    } else if !win::open_url(&musescore_search(&query)) {
+                        self.toast("Could not open the browser.", ToastKind::Warn);
+                    }
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+        card(ui, |ui| {
+            ui.label(RichText::new("2 · Convert it to MIDI").size(16.0).strong());
+            ui.label(
+                RichText::new("Paste the score link. nanoMIDI converts it after its captcha.")
+                    .small()
+                    .color(MUTED),
+            );
+            ui.add_space(2.0);
+            let ready = score_url(&self.finder_link).is_some();
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 248.0).max(120.0);
+                ui.add_sized(
+                    [width, 29.0],
+                    egui::TextEdit::singleline(&mut self.finder_link)
+                        .id(egui::Id::new("finder-link"))
+                        .hint_text("https://musescore.com/user/…/scores/…"),
+                );
+                if ui
+                    .add_sized([64.0, 29.0], egui::Button::new("Paste"))
+                    .on_hover_text("Read the link from the clipboard")
+                    .clicked()
+                {
+                    match win::clipboard_text() {
+                        Some(text) if !text.trim().is_empty() => {
+                            self.finder_link = text.trim().to_owned();
+                        }
+                        _ => self.toast("The clipboard is empty.", ToastKind::Warn),
+                    }
+                }
+                let button =
+                    egui::Button::new(RichText::new("Copy + open nanoMIDI").color(if ready {
+                        ACCENT
+                    } else {
+                        MUTED
+                    }));
+                if ui
+                    .add_enabled(ready, button.min_size(egui::vec2(168.0, 29.0)))
+                    .on_hover_text("Copies the link, then opens nanoMIDI")
+                    .clicked()
+                {
+                    self.send_to_nanomidi();
+                }
+            });
+            if !self.finder_link.trim().is_empty() && !ready {
+                ui.label(
+                    RichText::new("That does not look like a MuseScore score link.")
+                        .small()
+                        .color(WARNING),
+                );
+            }
+            ui.label(
+                RichText::new("Official and paid scores cannot be converted; only free ones work.")
+                    .small()
+                    .color(MUTED),
+            );
+        });
+
+        ui.add_space(10.0);
+        card(ui, |ui| {
+            ui.label(RichText::new("3 · Back in the library").size(16.0).strong());
+            ui.label(
+                RichText::new(
+                    "AztroMidi can pick up new MIDI files from your downloads folder by itself.",
+                )
+                .small()
+                .color(MUTED),
+            );
+            ui.add_space(2.0);
+            let mut watching = self.settings.finder_watch_downloads;
+            ui.checkbox(&mut watching, "Import new downloads automatically");
+            self.settings.finder_watch_downloads = watching;
+
+            let folder = downloads_folder(&self.settings);
+            ui.horizontal(|ui| {
+                let (text, color) = match (&folder, watching) {
+                    (Some(_), true) => ("Watching for new MIDI downloads…".to_owned(), ACCENT),
+                    (Some(_), false) => ("Automatic import is off.".to_owned(), MUTED),
+                    (None, _) => ("No downloads folder found. Choose one.".to_owned(), WARNING),
+                };
+                let width = (ui.available_width() - 168.0).max(80.0);
+                ui.add_sized(
+                    [width, 22.0],
+                    egui::Label::new(RichText::new(text).color(color)).truncate(),
+                );
+                if ui.small_button("Change…").clicked() {
+                    self.choose_downloads_folder();
+                }
+                if ui.small_button("Open").clicked()
+                    && let Some(folder) = downloads_folder(&self.settings)
+                {
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(folder)
+                        .spawn();
+                }
+            });
+            if let Some(folder) = &folder {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(folder.display().to_string())
+                            .small()
+                            .color(MUTED),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(folder.display().to_string());
+            }
+            let action = match self.settings.drop_action {
+                DropAction::Move => "moved",
+                DropAction::Copy => "copied",
+                DropAction::ListOnly => "only listed",
+            };
+            ui.label(
+                RichText::new(format!(
+                    "Downloads are {action} into the library, like dropped files."
+                ))
+                .small()
+                .color(MUTED),
+            );
+        });
+    }
+
+    fn send_to_nanomidi(&mut self) {
+        let Some(url) = score_url(&self.finder_link) else {
+            self.toast("Paste a MuseScore score link first.", ToastKind::Warn);
+            return;
+        };
+        win::set_clipboard_text(&url);
+        if win::open_url(NANOMIDI) {
+            self.toast(
+                "Link copied. Paste it on nanoMIDI to start the download.",
+                ToastKind::Info,
+            );
+        } else {
+            self.toast("Could not open the browser.", ToastKind::Warn);
+        }
+    }
+
     fn player(&mut self, ui: &mut Ui, snapshot: Snapshot) {
         card(ui, |ui| {
             let compact = ui.available_width() < 450.0;
@@ -1246,7 +1429,23 @@ impl Desktop {
                     .suffix("x"),
             )
             .labelled_by(label.id);
+            self.song_remembered_mark(ui);
         });
+    }
+
+    fn song_remembered_mark(&self, ui: &mut Ui) {
+        if !self.settings.remember_song {
+            return;
+        }
+        let saved = self.song.as_ref().is_some_and(|song| {
+            self.settings
+                .song_tuning
+                .contains_key(&tuning_key(&song.path))
+        });
+        if saved {
+            ui.label(RichText::new("saved").small().color(ACCENT))
+                .on_hover_text("This song's speed and transpose are remembered.");
+        }
     }
 
     fn transpose_control(&mut self, ui: &mut Ui) {
@@ -1280,6 +1479,7 @@ impl Desktop {
                 song.transpose = transpose;
             }
             self.rebuild(true);
+            self.remember_tuning();
         }
     }
 
@@ -1455,6 +1655,19 @@ impl Desktop {
                     "Longest key press",
                 );
             }
+            setting_switch(ui, "Remember per song", &mut s.remember_song);
+            if s.remember_song {
+                ui.label(
+                    RichText::new("Speed and transpose come back when you open the song again.")
+                        .small()
+                        .color(MUTED),
+                );
+                if !s.song_tuning.is_empty()
+                    && ui.small_button("Forget saved song settings").clicked()
+                {
+                    s.song_tuning.clear();
+                }
+            }
         });
     }
 
@@ -1491,6 +1704,21 @@ impl Desktop {
                 mini = button.clicked();
                 button
             });
+        });
+        settings_card(ui, "Windows", |ui| {
+            let mut start = s.start_with_windows;
+            setting_row(ui, "Start with Windows", |ui| {
+                let text = if start { "On" } else { "Off" };
+                ui.checkbox(&mut start, text)
+            });
+            s.start_with_windows = start;
+            ui.label(
+                RichText::new(
+                    "Adds this copy to your sign-in apps. Moving the exe updates the entry.",
+                )
+                .small()
+                .color(MUTED),
+            );
         });
         if mini {
             self.toggle_mini();
