@@ -647,6 +647,12 @@ impl Desktop {
                     let selected = self.page == page;
                     let (rect, response) = ui
                         .allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+                    let response = response.on_hover_text(match page {
+                        Page::Player => "Ctrl+1",
+                        Page::Finder => "Ctrl+4",
+                        Page::Humanize => "Ctrl+2",
+                        Page::Settings => "Ctrl+3",
+                    });
                     let hover = ctx.animate_bool_with_time(
                         response.id.with("nav-hover"),
                         response.hovered(),
@@ -845,6 +851,14 @@ impl Desktop {
                         })
                         .color(MUTED),
                     );
+                    if self.library.songs.is_empty()
+                        && ui
+                            .button(RichText::new("Find a song").color(ACCENT))
+                            .on_hover_text("Search MuseScore")
+                            .clicked()
+                    {
+                        self.show_page(Page::Finder);
+                    }
                 }
                 let mut action = None;
                 egui::ScrollArea::vertical().show_rows(ui, 51.0, count, |ui, rows| {
@@ -960,6 +974,20 @@ impl Desktop {
     }
 
     fn finder(&mut self, ui: &mut Ui) {
+        // A score link in the clipboard is almost always meant for this page.
+        if !self.finder_autofilled {
+            self.finder_autofilled = true;
+            if self.finder_link.trim().is_empty()
+                && let Some(text) = win::clipboard_text()
+                && let Some(link) = score_url(&text)
+            {
+                self.finder_link = link;
+                self.toast(
+                    "Pasted the score link from your clipboard.",
+                    ToastKind::Info,
+                );
+            }
+        }
         ui.heading("Song finder");
         ui.label(
             RichText::new("Find a score, turn it into MIDI, and it lands in your library.")
@@ -981,7 +1009,7 @@ impl Desktop {
                 let width = (ui.available_width() - 156.0).max(120.0);
                 let field = ui.add_sized(
                     [width, 29.0],
-                    egui::TextEdit::singleline(&mut self.finder_query)
+                    egui::TextEdit::singleline(&mut self.settings.finder_query)
                         .id(egui::Id::new("finder-search"))
                         .hint_text("Song title or composer"),
                 );
@@ -993,7 +1021,7 @@ impl Desktop {
                     )
                     .clicked();
                 if enter || search {
-                    let query = self.finder_query.trim().to_owned();
+                    let query = self.settings.finder_query.trim().to_owned();
                     if query.is_empty() {
                         self.toast("Type a song title first.", ToastKind::Warn);
                     } else if !win::open_url(&musescore_search(&query)) {
@@ -1015,12 +1043,13 @@ impl Desktop {
             let ready = score_url(&self.finder_link).is_some();
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 248.0).max(120.0);
-                ui.add_sized(
+                let field = ui.add_sized(
                     [width, 29.0],
                     egui::TextEdit::singleline(&mut self.finder_link)
                         .id(egui::Id::new("finder-link"))
                         .hint_text("https://musescore.com/user/…/scores/…"),
                 );
+                let enter = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
                 if ui
                     .add_sized([64.0, 29.0], egui::Button::new("Paste"))
                     .on_hover_text("Read the link from the clipboard")
@@ -1039,11 +1068,11 @@ impl Desktop {
                     } else {
                         MUTED
                     }));
-                if ui
+                let clicked = ui
                     .add_enabled(ready, button.min_size(egui::vec2(168.0, 29.0)))
                     .on_hover_text("Copies the link, then opens nanoMIDI")
-                    .clicked()
-                {
+                    .clicked();
+                if enter || clicked {
                     self.send_to_nanomidi();
                 }
             });
@@ -1110,6 +1139,32 @@ impl Desktop {
                 )
                 .on_hover_text(folder.display().to_string());
             }
+            if let Some(downloads) = self
+                .downloads
+                .as_ref()
+                .filter(|downloads| downloads.added > 0)
+            {
+                let name = downloads.last.as_ref().map_or_else(
+                    || "song".into(),
+                    |path| {
+                        path.file_name()
+                            .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy())
+                    },
+                );
+                let count = match downloads.added {
+                    1 => "1 song added".to_owned(),
+                    count => format!("{count} songs added"),
+                };
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{count} from downloads · last: {name}"))
+                            .small()
+                            .color(ACCENT),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(name.as_ref());
+            }
             let action = match self.settings.drop_action {
                 DropAction::Move => "moved",
                 DropAction::Copy => "copied",
@@ -1127,7 +1182,12 @@ impl Desktop {
 
     fn send_to_nanomidi(&mut self) {
         let Some(url) = score_url(&self.finder_link) else {
-            self.toast("Paste a MuseScore score link first.", ToastKind::Warn);
+            let text = if self.finder_link.trim().is_empty() {
+                "Paste a MuseScore score link first."
+            } else {
+                "That does not look like a MuseScore score link."
+            };
+            self.toast(text, ToastKind::Warn);
             return;
         };
         win::set_clipboard_text(&url);

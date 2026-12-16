@@ -186,6 +186,8 @@ struct Downloads {
     handled: HashMap<PathBuf, u64>,
     primed: bool,
     next: Instant,
+    added: u32,
+    last: Option<PathBuf>,
 }
 
 impl Downloads {
@@ -198,6 +200,8 @@ impl Downloads {
             handled: HashMap::new(),
             primed: false,
             next: Instant::now(),
+            added: 0,
+            last: None,
         }
     }
 
@@ -218,7 +222,10 @@ impl Downloads {
         }
         let mut fresh = Vec::new();
         for (path, size) in &files {
-            if self.seen.get(path) == Some(size) && self.handled.get(path) != Some(size) {
+            if self.seen.get(path) == Some(size)
+                && self.handled.get(path) != Some(size)
+                && midi_header(path)
+            {
                 fresh.push(path.clone());
             }
         }
@@ -313,8 +320,8 @@ struct Desktop {
     toast: Option<Toast>,
     cable_test: Option<CableTest>,
     autostart: bool,
-    finder_query: String,
     finder_link: String,
+    finder_autofilled: bool,
     downloads: Option<Downloads>,
 }
 
@@ -375,8 +382,8 @@ impl Desktop {
             toast: None,
             cable_test: None,
             autostart: win::autostart_enabled(),
-            finder_query: String::new(),
             finder_link: String::new(),
+            finder_autofilled: false,
             downloads: None,
         };
         app.register_hotkeys();
@@ -477,6 +484,10 @@ impl Desktop {
                 .file_name()
                 .map_or_else(|| first.to_string_lossy(), |name| name.to_string_lossy());
             self.hint = format!("New download found: {name}");
+            if let Some(downloads) = self.downloads.as_mut() {
+                downloads.added += fresh.len() as u32;
+                downloads.last = Some(first.clone());
+            }
             self.enqueue_import(fresh);
         }
         let wait = self.downloads.as_ref().map_or(Duration::ZERO, |downloads| {
@@ -859,6 +870,9 @@ impl Desktop {
         }
         if page != self.page {
             self.page_fade = if self.settings.animations { 0.0 } else { 1.0 };
+        }
+        if page == Page::Finder {
+            self.finder_autofilled = false;
         }
         self.page = page;
         self.settings.last_page = page.title().into();
@@ -1404,6 +1418,16 @@ fn score_url(text: &str) -> Option<String> {
     Some(format!("https://musescore.com/{}", segments.join("/")))
 }
 
+// Watchers must not feed HTML error pages to the importer.
+fn midi_header(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 4];
+    file.read_exact(&mut header).is_ok() && &header == b"MThd"
+}
+
 fn auto_transpose(song: &SongState, settings: &Settings) -> i32 {
     keys::best_transpose(
         song.midi
@@ -1498,6 +1522,20 @@ mod tests {
         // It stays imported once only while the file is still there.
         assert!(downloads.due(now + Duration::from_secs(8)).is_empty());
         assert!(downloads.due(now + Duration::from_secs(10)).is_empty());
+        // Error pages saved with a .mid name are not MIDI files.
+        let junk = dir.join("Error.mid");
+        std::fs::write(&junk, b"<!DOCTYPE html>").unwrap();
+        assert!(downloads.due(now + Duration::from_secs(12)).is_empty());
+        assert!(downloads.due(now + Duration::from_secs(14)).is_empty());
+        // Downloading the same name again later does count as new.
+        std::fs::remove_file(&fresh).unwrap();
+        assert!(downloads.due(now + Duration::from_secs(16)).is_empty());
+        std::fs::write(&fresh, b"MThd").unwrap();
+        assert!(downloads.due(now + Duration::from_secs(18)).is_empty());
+        assert_eq!(
+            downloads.due(now + Duration::from_secs(20)),
+            vec![fresh.clone()]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

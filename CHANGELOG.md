@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- Song finder fills the score link from the clipboard when the page opens, remembers the last
+  search, starts the nanoMIDI hand-off with Enter, and shows how many downloads it has added.
+  Empty libraries now offer a shortcut to the page.
+
+### Fixed
+- Downloads watching ignores files without a MIDI header, so an HTML error page saved as `.mid`
+  no longer lands in the library.
+
 ## [1.7.0] - 2026-12-11
 
 ### Added

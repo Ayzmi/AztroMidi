@@ -55,7 +55,7 @@ The acoustic piano uses [Salamander Grand Piano V3](https://github.com/sfzinstru
   still slow when you come back to it. Turn this off in **Settings → Audio**.
 - Solo or mute tracks, follow the sustain pedal, and use velocity keys on supported pianos.
 - Search your library, keep favorites, sort by name, duration or newest, and loop a song or continue to the next one.
-- Find a score from the Song finder page, convert it to MIDI in the browser, and let AztroMidi import the finished download automatically.
+- Find a score from the Song finder page, convert it to MIDI in the browser, and let AztroMidi import the finished download automatically. The page picks up a MuseScore link from your clipboard, and empty libraries link straight to it.
 - Mark an A–B region on the seek bar to practise a passage. The loop wraps back to A and keeps the pedal state clean.
 - See which keys are playing and which notes are coming up. Selecting another song during playback keeps the current song going until you double-click or press **Enter**.
 
@@ -85,7 +85,7 @@ The mini player shows progress, speed, and the next keys without taking focus aw
 | F7 | Toggle the mini player |
 | F8 | Panic: stop playback and release every key |
 
-Change global hotkeys in **Settings**. Inside AztroMidi, **Ctrl+O** opens MIDI files, **Ctrl+F** searches the library, **Ctrl+1/2/3** switch pages, **Ctrl+M** toggles the mini player, **Space** plays or pauses, and **Ctrl+Shift+Space** stops playback and releases every key.
+Change global hotkeys in **Settings**. Inside AztroMidi, **Ctrl+O** opens MIDI files, **Ctrl+F** searches the library, **Ctrl+1/2/3/4** switch pages, **Ctrl+M** toggles the mini player, **Space** plays or pauses, and **Ctrl+Shift+Space** stops playback and releases every key.
 
 ## Build from source
 

@@ -204,6 +204,7 @@ pub struct Settings {
     pub start_with_windows: bool,
     pub finder_watch_downloads: bool,
     pub finder_folder: String,
+    pub finder_query: String,
     pub countdown_seconds: i32,
     pub speed: f64,
     pub remember_song: bool,
@@ -249,6 +250,7 @@ impl Default for Settings {
             start_with_windows: false,
             finder_watch_downloads: false,
             finder_folder: String::new(),
+            finder_query: String::new(),
             countdown_seconds: 3,
             speed: 1.0,
             remember_song: true,
@@ -528,6 +530,7 @@ mod tests {
             Settings::from_json(br#"{"FinderWatchDownloads":true,"FinderFolder":"D:/MIDI"}"#);
         assert!(settings.finder_watch_downloads);
         assert_eq!(settings.finder_folder, "D:/MIDI");
+        assert!(settings.finder_query.is_empty());
     }
 
     #[test]
