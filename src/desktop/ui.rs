@@ -487,6 +487,7 @@ impl Desktop {
     pub(super) fn render(&mut self, ctx: &egui::Context, snapshot: Snapshot) {
         let previous_mode = self.settings.output;
         let previous_output = output_settings(&self.settings);
+        let previous_fit = (self.settings.layout, self.settings.skip_drums);
         let previous_schedule = schedule_settings(&self.settings);
         let previous_hotkeys = self.settings.hotkeys.clone();
         let previous_top = self.settings.always_on_top;
@@ -532,6 +533,14 @@ impl Desktop {
         }
         if self.settings.always_on_top != previous_top {
             self.update_window_level();
+        }
+        // A new keyboard layout or drum filter changes which notes fit, so an
+        // automatic transpose should follow it just like it does on load.
+        if (self.settings.layout, self.settings.skip_drums) != previous_fit
+            && self.settings.auto_transpose
+            && let Some(song) = &mut self.song
+        {
+            song.transpose = auto_transpose(song, &self.settings);
         }
         if previous_mode != self.settings.output
             && (previous_mode == Output::Voice || self.settings.output == Output::Voice)
@@ -1478,19 +1487,25 @@ impl Desktop {
     }
 
     fn speed_control(&mut self, ui: &mut Ui) {
+        let mut changed = false;
         ui.horizontal(|ui| {
             let label = ui.label(RichText::new("Speed").color(MUTED));
             ui.spacing_mut().slider_width = 84.0;
-            add_slider(
+            changed = add_slider(
                 ui,
                 egui::Slider::new(&mut self.settings.speed, 0.25..=2.0)
                     .step_by(0.05)
                     .fixed_decimals(2)
                     .suffix("x"),
             )
-            .labelled_by(label.id);
+            .labelled_by(label.id)
+            .changed();
             self.song_remembered_mark(ui);
         });
+        // Dragging the slider has to save the song's speed like the +/- keys do.
+        if changed {
+            self.remember_tuning();
+        }
     }
 
     fn song_remembered_mark(&self, ui: &mut Ui) {

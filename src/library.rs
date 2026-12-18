@@ -98,6 +98,7 @@ impl Library {
         } else {
             Ok(())
         };
+        self.extras.retain(|path| path.is_file());
         let mut known: HashSet<_> = paths.iter().map(|path| path_key(path)).collect();
         for path in &self.extras {
             if path.is_file() && known.insert(path_key(path)) {
@@ -120,7 +121,8 @@ impl Library {
             if !known.insert(path_key(&path)) {
                 continue;
             }
-            if !path.starts_with(&self.root) {
+            if !path.starts_with(&self.root) && !self.extras.iter().any(|extra| same(extra, &path))
+            {
                 self.extras.push(path.clone());
             }
             self.songs.push(Song::new(path, &self.root));

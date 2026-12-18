@@ -806,11 +806,21 @@ impl Desktop {
             self.toast("No playable songs in this view.", ToastKind::Warn);
             return;
         }
+        // Pick a different song when the view has another one to offer.
+        let current = self.song.as_ref().map(|song| &song.path);
+        let mut pool: Vec<_> = playable
+            .iter()
+            .filter(|path| current.is_none_or(|current| !library::same(current, path)))
+            .cloned()
+            .collect();
+        if pool.is_empty() {
+            pool = playable.clone();
+        }
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .subsec_nanos() as usize;
-        let path = playable[seed % playable.len()].clone();
+        let path = pool[seed % pool.len()].clone();
         self.selected = Some(path.clone());
         if self.load_song(&path, false) {
             self.play(true);
@@ -1394,28 +1404,57 @@ fn musescore_search(query: &str) -> String {
 }
 
 // nanoMIDI only answers for plain score links, so normalize what people paste.
+// Shared links often come with a title or other text around the URL.
 fn score_url(text: &str) -> Option<String> {
-    const PREFIXES: [&str; 4] = [
+    const HOSTS: [&str; 4] = [
         "https://musescore.com/",
         "http://musescore.com/",
         "https://www.musescore.com/",
         "http://www.musescore.com/",
     ];
-    let text = text.trim();
-    let path = PREFIXES.iter().find_map(|prefix| {
-        text.get(..prefix.len())
-            .filter(|head| head.eq_ignore_ascii_case(prefix))
-            .map(|_| &text[prefix.len()..])
-    })?;
-    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let lower = text.to_ascii_lowercase();
+    let mut found = None;
+    for host in HOSTS {
+        let mut from = 0;
+        while let Some(offset) = lower[from..].find(host) {
+            let start = from + offset;
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '.' && c != '-');
+            if boundary {
+                found = Some(start + host.len());
+                break;
+            }
+            from = start + 1;
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let tail = &text[found?..];
+    let end = tail
+        .char_indices()
+        .find(|(_, c)| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}'
+                )
+        })
+        .map_or(tail.len(), |(index, _)| index);
+    let path = tail[..end].split(['?', '#']).next().unwrap_or_default();
     let segments: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
     // A score link always carries the numeric score id after /scores/.
     let index = segments.iter().position(|part| *part == "scores")?;
-    let id = segments.get(index + 1)?;
+    let raw = *segments.get(index + 1)?;
+    let id = raw.trim_end_matches(['.', ',', ';', ':', '!']);
     if id.is_empty() || !id.chars().all(|character| character.is_ascii_digit()) {
         return None;
     }
-    Some(format!("https://musescore.com/{}", segments.join("/")))
+    let mut kept: Vec<_> = segments[..=index].to_vec();
+    kept.push(id);
+    Some(format!("https://musescore.com/{}", kept.join("/")))
 }
 
 // Watchers must not feed HTML error pages to the importer.
@@ -1492,10 +1531,20 @@ mod tests {
             Some("https://musescore.com/user/12/scores/34")
         );
         assert_eq!(
+            score_url("River Flows in You — https://musescore.com/user/1/scores/2?from=share).")
+                .as_deref(),
+            Some("https://musescore.com/user/1/scores/2")
+        );
+        assert_eq!(
+            score_url("https://musescore.com/user/1/scores/2/download").as_deref(),
+            Some("https://musescore.com/user/1/scores/2")
+        );
+        assert_eq!(
             score_url("https://musescore.com/sheetmusic?text=river"),
             None
         );
         assert_eq!(score_url("https://example.com/user/1/scores/2"), None);
+        assert_eq!(score_url("https://notmusescore.com/user/1/scores/2"), None);
         assert_eq!(score_url("https://musescore.com/user/1/scores/abc"), None);
     }
 

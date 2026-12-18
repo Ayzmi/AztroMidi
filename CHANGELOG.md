@@ -13,6 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 - Downloads watching ignores files without a MIDI header, so an HTML error page saved as `.mid`
   no longer lands in the library.
+- Dragging the speed slider saves the song's speed the same way the speed hotkeys do, and auto
+  transpose follows a changed keyboard layout or drum filter.
+- Shared MuseScore links with a title or trailing text around them are picked up and trimmed to
+  the plain score link; Random avoids replaying the song that is already loaded.
 
 ## [1.7.0] - 2026-12-11
 
