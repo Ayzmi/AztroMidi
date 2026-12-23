@@ -268,12 +268,61 @@ fn paint_transport(
     }
 }
 
+fn paint_nav_icon(painter: &egui::Painter, center: Pos2, page: Page, color: Color32) {
+    match page {
+        Page::Player => {
+            let triangle = vec![
+                Pos2::new(center.x - 3.5, center.y - 5.5),
+                Pos2::new(center.x - 3.5, center.y + 5.5),
+                Pos2::new(center.x + 5.5, center.y),
+            ];
+            painter.add(egui::Shape::convex_polygon(triangle, color, Stroke::NONE));
+        }
+        Page::Finder => {
+            painter.circle_stroke(
+                Pos2::new(center.x - 1.5, center.y - 1.5),
+                4.4,
+                Stroke::new(1.5_f32, color),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(center.x + 1.7, center.y + 1.7),
+                    Pos2::new(center.x + 5.4, center.y + 5.4),
+                ],
+                Stroke::new(1.7_f32, color),
+            );
+        }
+        Page::Humanize => {
+            for (dy, knob) in [(-4.5_f32, -2.5_f32), (0.0, 2.5), (4.5, -0.8)] {
+                let y = center.y + dy;
+                painter.line_segment(
+                    [Pos2::new(center.x - 6.0, y), Pos2::new(center.x + 6.0, y)],
+                    Stroke::new(1.3_f32, color),
+                );
+                painter.circle_filled(Pos2::new(center.x + knob, y), 1.8, color);
+            }
+        }
+        Page::Settings => {
+            painter.circle_stroke(center, 4.0, Stroke::new(1.5_f32, color));
+            painter.circle_filled(center, 1.4, color);
+            for index in 0..8 {
+                let angle = index as f32 * std::f32::consts::TAU / 8.0;
+                let direction = Vec2::new(angle.cos(), angle.sin());
+                painter.line_segment(
+                    [center + direction * 4.4, center + direction * 6.2],
+                    Stroke::new(1.6_f32, color),
+                );
+            }
+        }
+    }
+}
+
 fn seek_bar(
     ui: &mut Ui,
     position: &mut f64,
     duration: f64,
     density: &[f32],
-    region: Option<(f64, f64)>,
+    markers: (Option<f64>, Option<f64>),
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), 34.0),
@@ -296,14 +345,15 @@ fn seek_bar(
         return response;
     }
     let painter = ui.painter_at(rect);
-    if let Some((start, end)) = region
+    let (marker_a, marker_b) = markers;
+    if let Some((start, end)) = marker_a.zip(marker_b)
         && duration > 0.0
     {
-        let a = (start / duration).clamp(0.0, 1.0) as f32;
-        let b = (end / duration).clamp(0.0, 1.0) as f32;
+        let a = (start.min(end) / duration).clamp(0.0, 1.0) as f32;
+        let b = (start.max(end) / duration).clamp(0.0, 1.0) as f32;
         painter.rect_filled(
             Rect::from_min_max(
-                Pos2::new(left + width * a, rect.top() + 5.0),
+                Pos2::new(left + width * a, rect.top() + 12.0),
                 Pos2::new(left + width * b, rect.bottom() - 3.0),
             ),
             2.0,
@@ -345,9 +395,72 @@ fn seek_bar(
     let x = left + width * fraction;
     let played = Rect::from_min_max(rail.min, Pos2::new(x, rail.max.y));
     painter.rect_filled(played, 2.0, BRAND);
+    for (marker, label) in [(marker_a, "A"), (marker_b, "B")] {
+        if let Some(time) = marker
+            && duration > 0.0
+        {
+            let marker_x = left + width * (time / duration).clamp(0.0, 1.0) as f32;
+            painter.line_segment(
+                [
+                    Pos2::new(marker_x, rect.top() + 11.0),
+                    Pos2::new(marker_x, rect.bottom() - 3.0),
+                ],
+                Stroke::new(1.5_f32, ACCENT),
+            );
+            let badge = Rect::from_center_size(
+                Pos2::new(
+                    marker_x.clamp(left + 7.0, left + width - 7.0),
+                    rect.top() + 6.0,
+                ),
+                Vec2::new(14.0, 11.0),
+            );
+            painter.rect_filled(badge, 2.5, ACCENT);
+            painter.text(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(9.0),
+                BASE,
+            );
+        }
+    }
     if duration > 0.0 {
         let radius = if response.hovered() { 4.5 } else { 4.0 };
         painter.circle_filled(Pos2::new(x, rail.center().y), radius, ACCENT);
+    }
+    if let Some(pointer) = response.hover_pos()
+        && duration > 0.0
+    {
+        let hover = ((pointer.x - left) / width).clamp(0.0, 1.0);
+        let hover_x = left + width * hover;
+        painter.line_segment(
+            [
+                Pos2::new(hover_x, rect.top() + 13.0),
+                Pos2::new(hover_x, rect.bottom() - 2.0),
+            ],
+            Stroke::new(1.0_f32, with_alpha(TEXT, 0.6)),
+        );
+        let time = format_time(f64::from(hover) * duration);
+        let pill_width = time.chars().count() as f32 * 5.8 + 12.0;
+        let center_x = hover_x.clamp(left + pill_width / 2.0, left + width - pill_width / 2.0);
+        let pill = Rect::from_center_size(
+            Pos2::new(center_x, rect.top() + 6.5),
+            Vec2::new(pill_width, 13.0),
+        );
+        painter.rect_filled(pill, 3.0, SURFACE);
+        painter.rect_stroke(
+            pill,
+            3.0,
+            Stroke::new(1.0_f32, SEPARATOR),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            pill.center(),
+            Align2::CENTER_CENTER,
+            time,
+            FontId::proportional(9.5),
+            TEXT,
+        );
     }
     response
 }
@@ -480,6 +593,21 @@ fn settings_card(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui)) {
         ui.separator();
         ui.spacing_mut().item_spacing.y = 4.0;
         contents(ui);
+    });
+}
+
+fn step_heading(ui: &mut Ui, number: u8, title: &str) {
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+        ui.painter().circle_filled(dot.center(), 11.0, SELECTION);
+        ui.painter().text(
+            dot.center(),
+            Align2::CENTER_CENTER,
+            number.to_string(),
+            FontId::proportional(12.0),
+            ACCENT,
+        );
+        ui.label(RichText::new(title).size(16.0).strong());
     });
 }
 
@@ -662,6 +790,14 @@ impl Desktop {
                         Page::Humanize => "Ctrl+2",
                         Page::Settings => "Ctrl+3",
                     });
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::Button,
+                            true,
+                            selected,
+                            page.title(),
+                        )
+                    });
                     let hover = ctx.animate_bool_with_time(
                         response.id.with("nav-hover"),
                         response.hovered(),
@@ -677,18 +813,25 @@ impl Desktop {
                             ui.painter()
                                 .rect_filled(rect, 5.0, with_alpha(TEXT, 0.045 * hover));
                         }
+                        let color = if selected {
+                            ACCENT
+                        } else if response.hovered() {
+                            TEXT
+                        } else {
+                            MUTED
+                        };
+                        paint_nav_icon(
+                            ui.painter(),
+                            Pos2::new(rect.left() + 16.0, rect.center().y),
+                            page,
+                            color,
+                        );
                         ui.painter().text(
-                            Pos2::new(rect.left() + 14.0, rect.center().y),
+                            Pos2::new(rect.left() + 32.0, rect.center().y),
                             Align2::LEFT_CENTER,
                             page.title(),
                             FontId::proportional(14.0),
-                            if selected {
-                                ACCENT
-                            } else if response.hovered() {
-                                TEXT
-                            } else {
-                                MUTED
-                            },
+                            color,
                         );
                     }
                     if response.clicked() {
@@ -729,6 +872,12 @@ impl Desktop {
                         self.toggle_mini();
                     }
                     ui.checkbox(&mut self.settings.always_on_top, "Always on top");
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                            .small()
+                            .color(with_alpha(MUTED, 0.7)),
+                    );
                 });
             });
     }
@@ -773,6 +922,10 @@ impl Desktop {
     }
 
     fn library_panel(&mut self, ctx: &egui::Context) {
+        let playing = {
+            let snapshot = self.snapshot();
+            snapshot.playing() && !snapshot.waiting
+        };
         let max_width = (ctx.screen_rect().width() - 620.0).clamp(228.0, 318.0);
         egui::SidePanel::left("library")
             .default_width(268.0)
@@ -801,12 +954,29 @@ impl Desktop {
                         .truncate(),
                 )
                 .on_hover_text(folder.as_ref());
-                ui.add_sized(
-                    [ui.available_width(), 29.0],
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .id(egui::Id::new("library-search"))
-                        .hint_text("Search songs"),
-                );
+                let clear_search = !self.filter.is_empty();
+                ui.horizontal(|ui| {
+                    let width =
+                        (ui.available_width() - if clear_search { 30.0 } else { 0.0 }).max(60.0);
+                    let field = ui.add_sized(
+                        [width, 29.0],
+                        egui::TextEdit::singleline(&mut self.filter)
+                            .id(egui::Id::new("library-search"))
+                            .hint_text("Search songs"),
+                    );
+                    if field.has_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
+                        self.filter.clear();
+                        field.surrender_focus();
+                    }
+                    if clear_search
+                        && ui
+                            .add_sized([24.0, 29.0], egui::Button::new("×"))
+                            .on_hover_text("Clear search (Esc)")
+                            .clicked()
+                    {
+                        self.filter.clear();
+                    }
+                });
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.favorites_only, false, "All");
                     ui.selectable_value(&mut self.favorites_only, true, "Favorites");
@@ -879,8 +1049,43 @@ impl Desktop {
                             .is_some_and(|path| library::same(&song.path, path));
                         let favorite = library::favorite(&self.settings, &song.path);
                         ui.horizontal(|ui| {
-                            let available = (ui.available_width() - 42.0).max(70.0);
                             let current = self.is_current(&song.path);
+                            let (indicator, _) =
+                                ui.allocate_exact_size(Vec2::new(10.0, 29.0), Sense::hover());
+                            if current {
+                                let time = ui.input(|input| input.time) as f32;
+                                for (bar, phase) in [0.0_f32, 1.7, 3.1].into_iter().enumerate() {
+                                    let level = if playing {
+                                        if self.settings.animations {
+                                            ((time * 5.2 + phase).sin() * 0.5 + 0.5) * 0.65 + 0.35
+                                        } else {
+                                            0.8
+                                        }
+                                    } else {
+                                        0.4
+                                    };
+                                    let center = Pos2::new(
+                                        indicator.center().x + (bar as f32 - 1.0) * 3.4,
+                                        indicator.center().y,
+                                    );
+                                    ui.painter().rect_filled(
+                                        Rect::from_center_size(
+                                            center,
+                                            Vec2::new(2.2, 4.0 + level * 10.0),
+                                        ),
+                                        1.1,
+                                        if playing {
+                                            ACCENT
+                                        } else {
+                                            with_alpha(ACCENT, 0.55)
+                                        },
+                                    );
+                                }
+                                if playing && self.settings.animations {
+                                    ui.ctx().request_repaint_after(Duration::from_millis(90));
+                                }
+                            }
+                            let available = (ui.available_width() - 42.0).max(70.0);
                             let title = RichText::new(&song.title).color(if current {
                                 ACCENT
                             } else {
@@ -1005,7 +1210,7 @@ impl Desktop {
         ui.add_space(6.0);
 
         card(ui, |ui| {
-            ui.label(RichText::new("1 · Find a score").size(16.0).strong());
+            step_heading(ui, 1, "Find a score");
             ui.label(
                 RichText::new(
                     "Searches MuseScore in your browser. Free scores from other players convert best.",
@@ -1042,7 +1247,7 @@ impl Desktop {
 
         ui.add_space(10.0);
         card(ui, |ui| {
-            ui.label(RichText::new("2 · Convert it to MIDI").size(16.0).strong());
+            step_heading(ui, 2, "Convert it to MIDI");
             ui.label(
                 RichText::new("Paste the score link. nanoMIDI converts it after its captcha.")
                     .small()
@@ -1101,7 +1306,7 @@ impl Desktop {
 
         ui.add_space(10.0);
         card(ui, |ui| {
-            ui.label(RichText::new("3 · Back in the library").size(16.0).strong());
+            step_heading(ui, 3, "Back in the library");
             ui.label(
                 RichText::new(
                     "AztroMidi can pick up new MIDI files from your downloads folder by itself.",
@@ -1122,9 +1327,12 @@ impl Desktop {
                     (None, _) => ("No downloads folder found. Choose one.".to_owned(), WARNING),
                 };
                 let width = (ui.available_width() - 168.0).max(80.0);
-                ui.add_sized(
-                    [width, 22.0],
-                    egui::Label::new(RichText::new(text).color(color)).truncate(),
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 22.0),
+                    egui::Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(egui::Label::new(RichText::new(text).color(color)).truncate());
+                    },
                 );
                 if ui.small_button("Change…").clicked() {
                     self.choose_downloads_folder();
@@ -1232,9 +1440,24 @@ impl Desktop {
                 );
             } else {
                 ui.label(RichText::new("No song loaded").size(21.0).strong());
-                if ui.button("Open MIDI…").on_hover_text("Ctrl+O").clicked() {
-                    self.choose_files();
-                }
+                ui.label(
+                    RichText::new(
+                        "Drop a MIDI file anywhere in this window, or open one from your library.",
+                    )
+                    .color(MUTED),
+                );
+                ui.horizontal(|ui| {
+                    if primary(ui, "Open MIDI…").on_hover_text("Ctrl+O").clicked() {
+                        self.choose_files();
+                    }
+                    if ui
+                        .button(RichText::new("Find a song").color(ACCENT))
+                        .on_hover_text("Search MuseScore and convert a score")
+                        .clicked()
+                    {
+                        self.show_page(Page::Finder);
+                    }
+                });
             }
             if snapshot.state == State::Countdown {
                 let total = f64::from(self.settings.countdown_seconds.max(1));
@@ -1250,8 +1473,13 @@ impl Desktop {
             }
             let duration = snapshot.length;
             let mut position = self.seek_preview.unwrap_or(snapshot.position);
-            let region = self.loop_a.zip(self.loop_b);
-            let scrub = seek_bar(ui, &mut position, duration, &self.event_density, region);
+            let scrub = seek_bar(
+                ui,
+                &mut position,
+                duration,
+                &self.event_density,
+                (self.loop_a, self.loop_b),
+            );
             if scrub.dragged() {
                 self.seek_preview = Some(position);
             }
@@ -1271,34 +1499,39 @@ impl Desktop {
                 });
             });
             ui.horizontal(|ui| {
-                let muted = region.is_none();
-                ui.label(
-                    RichText::new(match region {
-                        Some((a, b)) => {
-                            format!("Loop {} – {}", format_time(a.min(b)), format_time(a.max(b)))
-                        }
-                        None => "Loop A–B".into(),
-                    })
-                    .small()
-                    .color(if muted { MUTED } else { ACCENT }),
-                );
+                let (label, color) = match (self.loop_a, self.loop_b) {
+                    (Some(a), Some(b)) if (a - b).abs() <= 0.1 => {
+                        ("Loop needs a wider range".into(), WARNING)
+                    }
+                    (Some(a), Some(b)) => (
+                        format!("Loop {} – {}", format_time(a.min(b)), format_time(a.max(b))),
+                        ACCENT,
+                    ),
+                    (Some(a), None) => (format!("A at {} · mark B", format_time(a)), ACCENT),
+                    (None, Some(b)) => (format!("B at {} · mark A", format_time(b)), ACCENT),
+                    (None, None) => ("Loop A–B".into(), MUTED),
+                };
+                ui.label(RichText::new(label).small().color(color));
                 if ui
                     .small_button("A")
-                    .on_hover_text("Mark loop start at the playhead")
+                    .on_hover_text("Mark loop start at the playhead ([)")
                     .clicked()
                 {
-                    self.loop_a = Some(position);
-                    self.sync_loop();
+                    self.set_loop_a(position);
                 }
                 if ui
                     .small_button("B")
-                    .on_hover_text("Mark loop end at the playhead")
+                    .on_hover_text("Mark loop end at the playhead (])")
                     .clicked()
                 {
-                    self.loop_b = Some(position);
-                    self.sync_loop();
+                    self.set_loop_b(position);
                 }
-                if !muted && ui.small_button("Clear").clicked() {
+                if (self.loop_a.is_some() || self.loop_b.is_some())
+                    && ui
+                        .small_button("Clear")
+                        .on_hover_text("Clear the loop (\\)")
+                        .clicked()
+                {
                     self.clear_loop();
                 }
             });
@@ -1855,24 +2088,56 @@ enum ListAction {
 
 fn settings_header(ui: &mut Ui, current: &mut SettingsTab) {
     ui.heading("Settings");
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         for tab in [
             SettingsTab::Audio,
             SettingsTab::LibraryAndWindow,
             SettingsTab::Hotkeys,
         ] {
             let selected = *current == tab;
-            let text = RichText::new(tab.title()).color(if selected { ACCENT } else { MUTED });
-            let button = egui::Button::new(text)
-                .selected(selected)
-                .stroke(Stroke::NONE)
-                .min_size(egui::vec2(80.0, 30.0));
-            if ui.add(button).clicked() {
+            let title = tab.title();
+            let width = (title.chars().count() as f32 * 7.4 + 30.0).max(84.0);
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+            let response = response.on_hover_text(match tab {
+                SettingsTab::Audio => "Audio devices, playback range and mixer",
+                SettingsTab::LibraryAndWindow => "Drop action, window and mini player",
+                SettingsTab::Hotkeys => "Global playback hotkeys",
+            });
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, title)
+            });
+            let hover = ui.ctx().animate_bool_with_time(
+                response.id.with("settings-tab"),
+                response.hovered(),
+                0.10,
+            );
+            if ui.is_rect_visible(rect) {
+                if selected {
+                    ui.painter().rect_filled(rect, 5.0, SELECTION);
+                } else if hover > 0.0 {
+                    ui.painter()
+                        .rect_filled(rect, 5.0, with_alpha(TEXT, 0.045 * hover));
+                }
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    title,
+                    FontId::proportional(14.0),
+                    if selected {
+                        ACCENT
+                    } else if response.hovered() {
+                        TEXT
+                    } else {
+                        MUTED
+                    },
+                );
+            }
+            if response.clicked() {
                 *current = tab;
             }
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(2.0);
     ui.separator();
 }
 

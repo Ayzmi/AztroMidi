@@ -1050,6 +1050,9 @@ impl Desktop {
                 Key::Minus,
                 Key::Plus,
                 Key::Equals,
+                Key::OpenBracket,
+                Key::CloseBracket,
+                Key::Backslash,
             ]
             .into_iter()
             .find(|key| i.key_pressed(*key))
@@ -1070,6 +1073,15 @@ impl Desktop {
                 .send(Command::Seek(self.snapshot().position + 5.0)),
             Some(Key::Minus) => self.speed(-0.05),
             Some(Key::Plus | Key::Equals) => self.speed(0.05),
+            Some(Key::OpenBracket) => {
+                let at = self.snapshot().position;
+                self.set_loop_a(at);
+            }
+            Some(Key::CloseBracket) => {
+                let at = self.snapshot().position;
+                self.set_loop_b(at);
+            }
+            Some(Key::Backslash) => self.clear_loop(),
             _ => {}
         }
     }
@@ -1093,6 +1105,16 @@ impl Desktop {
         self.loop_a = None;
         self.loop_b = None;
         self.engine.send(Command::Loop(None));
+    }
+
+    fn set_loop_a(&mut self, at: f64) {
+        self.loop_a = Some(at.max(0.0));
+        self.sync_loop();
+    }
+
+    fn set_loop_b(&mut self, at: f64) {
+        self.loop_b = Some(at.max(0.0));
+        self.sync_loop();
     }
 
     fn sync_loop(&mut self) {

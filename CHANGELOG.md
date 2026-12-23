@@ -9,6 +9,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Song finder fills the score link from the clipboard when the page opens, remembers the last
   search, starts the nanoMIDI hand-off with Enter, and shows how many downloads it has added.
   Empty libraries now offer a shortcut to the page.
+- A-B practice loops show labeled markers on the seek bar, preview the time under the pointer,
+  and can be marked with `[` and `]` or cleared with `\`.
+
+### Changed
+- Polish the interface: sidebar icons and a version label, segmented Settings tabs, numbered
+  Song finder steps, a clear button for library search, a now-playing indicator on the current
+  song, and helpful shortcuts when no song is loaded.
 
 ### Fixed
 - Downloads watching ignores files without a MIDI header, so an HTML error page saved as `.mid`
