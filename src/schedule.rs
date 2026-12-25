@@ -48,7 +48,16 @@ pub fn build(
         .iter()
         .filter(|note| included(note, tracks, settings))
         .peekable();
-    let mut events = Vec::with_capacity(midi.notes.len() * 2);
+    let included_pedals = if voice || settings.sustain == Sustain::FollowPedal {
+        midi.pedal
+            .iter()
+            .filter(|pedal| tracks.get(pedal.track) == Some(&true))
+            .count()
+    } else {
+        0
+    };
+    // Each included pedal also emits one PedalDown/PedalUp event.
+    let mut events = Vec::with_capacity(midi.notes.len() * 2 + included_pedals);
     let mut chord = Vec::with_capacity(16);
     let mut offsets = [0.0; 128];
     let (mut shift, mut latest_end): (f64, f64) = (0.0, 0.0);

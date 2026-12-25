@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   offset for every note in the chord, which cuts down redundant random draws during humanize.
 - Auto transpose reuses a fixed table of 25 transpose shifts instead of rebuilding its shift
   iterator for every chord.
+- Included sustain-pedal events are counted up front so the event vector pre-allocates the exact extra capacity instead of growing when scheduling songs that use the pedal.
 
 ### Changed
 - Polish the interface: sidebar icons and a version label, segmented Settings tabs, numbered
