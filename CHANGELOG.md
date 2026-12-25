@@ -11,11 +11,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   Empty libraries now offer a shortcut to the page.
 - A-B practice loops show labeled markers on the seek bar, preview the time under the pointer,
   and can be marked with `[` and `]` or cleared with `\`.
+- Chords use one shared timing offset plus one micro offset instead of repeating the timing
+  offset for every note in the chord, which cuts down redundant random draws during humanize.
+- Auto transpose reuses a fixed table of 25 transpose shifts instead of rebuilding its shift
+  iterator for every chord.
 
 ### Changed
 - Polish the interface: sidebar icons and a version label, segmented Settings tabs, numbered
   Song finder steps, a clear button for library search, a now-playing indicator on the current
   song, and helpful shortcuts when no song is loaded.
+- Humanize jitter is now computed once per chord and shared across that chord's notes, keeping
+  the same timing spread as before.
 
 ### Fixed
 - Downloads watching ignores files without a MIDI header, so an HTML error page saved as `.mid`

@@ -82,10 +82,12 @@ pub fn build(
         }
 
         human.chord_roll(&mut offsets[..chord.len()]);
+        // Hoisted out of the per-note loop: the chord pays for one jitter plus one micro
+        // offset instead of repeating the offset for every note in it.
         let jitter = human.timing_offset();
+        let micro_jitter = human.timing_offset() * 0.35;
         for (&(pitch, note), roll) in chord.iter().zip(offsets) {
-            let mut start =
-                (note.start + shift + jitter + human.timing_offset() * 0.35 + roll).max(0.0);
+            let mut start = (note.start + shift + jitter + micro_jitter + roll).max(0.0);
             if let Some(direction) = human.mistake()
                 && let Some(wrong) =
                     keys::fit(i32::from(pitch) + direction, layout, OutOfRange::Skip)

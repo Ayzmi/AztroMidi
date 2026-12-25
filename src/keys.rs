@@ -121,7 +121,7 @@ pub fn best_transpose(pitches: impl Iterator<Item = u8>, layout: Layout) -> i32 
     }
     let (low, high) = range(layout);
     let mut best = (0, (0, 0));
-    for shift in std::iter::once(0).chain((1..=12).flat_map(|n| [-n, n])) {
+    for shift in TRANSPOSE_SHIFTS {
         let mut score = (0, 0);
         for (pitch, count) in counts.iter().enumerate() {
             let pitch = pitch as i32 + shift;
@@ -138,6 +138,10 @@ pub fn best_transpose(pitches: impl Iterator<Item = u8>, layout: Layout) -> i32 
     }
     best.0
 }
+
+const TRANSPOSE_SHIFTS: [i32; 25] = [
+    0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5, -6, 6, -7, 7, -8, 8, -9, 9, -10, 10, -11, 11, -12, 12,
+];
 
 #[cfg(test)]
 mod tests {
